@@ -1,8 +1,10 @@
+import { reportInstructions, parseReport } from './report.js';
 const KINDS = ['consensus','dissent','open','actions'];
 const clip = (value,max) => value.length > max ? value.slice(0,max-1)+'…' : value;
 const utf8 = value => Buffer.byteLength(value,'utf8');
 const piece = (p,max) => ({
   id:p.n,by:p.by,at:p.at,replyTo:p.replyTo,
+  stage:p.stage,next_step:p.next_step,success:p.success,
   text:max===undefined?p.text:clip(p.text,max),
   original:max===undefined||p.text.length<=max,
 });
@@ -18,6 +20,7 @@ const header = [
 export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-default'}) {
   const bytes=Math.min(112_000,Number.isFinite(budget.bytes)?Math.floor(budget.bytes):24_000);
   const first=new Map();
+  const intro=room.guided?reportInstructions(room.format):header;
   for (const p of room.posts) if(!first.has(p.by)) first.set(p.by,p.n);
   const workers=room.workers.map(w=>({id:w.id,role:w.role,posts:room.posts.filter(p=>p.by===w.id).length}));
   const hostPrompts=(room.hostPrompts??[]).map(({n,text,at})=>({id:'H#'+n,author:'HOST',text,at}));
@@ -37,7 +40,7 @@ export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-defa
     if(coverage.excerptPosts.length||coverage.omittedPosts.length||coverage.hostPromptsOmitted.length) coverage.mode='partial';
     const packet={room:room.id,agenda:room.topic,totalPosts:room.posts.length,coverage,
       participants:workers,evidence,hostPrompts:hosts,participantNotes};
-    return {prompt:header+'\n'+JSON.stringify(packet),evidence,coverage,speakers:new Set(first.keys())};
+    return {prompt:intro+'\n'+JSON.stringify(packet),guided:room.guided,evidence,coverage,speakers:new Set(first.keys())};
   };
   const fits=value=>utf8(value.prompt)<=bytes;
   const all=room.posts.map(p=>piece(p));
@@ -58,7 +61,10 @@ export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-defa
     if(!fits(consider))break;
     hosts=[...hosts,h];chosen=consider;
   }
-  for(const p of [...eligible,...room.posts.filter(q=>!priority.has(q.n))]){
+  // Keep actions and the critique they answer ahead of expanding opening excerpts.
+  const remaining=room.posts.filter(q=>!priority.has(q.n));
+  const order=room.guided?[...remaining.reverse(),...eligible]:[...eligible,...remaining];
+  for(const p of order){
     const previous=priority.get(p.n);
     priority.set(p.n,piece(p));
     const consider=encode(sorted(),hosts,[]);
@@ -77,6 +83,7 @@ export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-defa
 const oneText = (v,max) => typeof v==='string' && v.trim().length>0 && v.length<=max;
 export function validateSynthesis(text, brief) {
   if (!oneText(text,12_000)) throw new Error('没有收到可验证的主 Agent 综合');
+  if(brief.guided)return parseReport(text,brief);
   const parsed=JSON.parse(text.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi,''));
   if (!parsed || typeof parsed!=='object' || Array.isArray(parsed)) throw new Error('综合格式不正确');
   const evidence=new Map(brief.evidence.map(p=>[p.id,p.by]));

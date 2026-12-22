@@ -1,7 +1,7 @@
 {
  "name":"dsh-agent-meeting",
- "version":"0.3.0",
- "description":"Native, bounded subagent meetings for DeepSeek Harness Desktop",
+ "version":"0.4.0",
+ "description":"Parallel proposals, blind peer review and actionable, cited briefs for DeepSeek Harness Desktop",
  "type":"module",
  "main":"./src/host.js",
  "exports":{".":"./src/host.js","./worker":"./src/worker.js","./client":"./client.js","./package.json":"./package.json"},

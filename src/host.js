@@ -1,9 +1,9 @@
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
-import { mainTurn, synthesisBudget } from './main-turn.js';
+import { mainTurn } from './main-turn.js';
 import { MeetingEngine } from './engine.js';
-import { id, service, preset, parseControl, parseTranscriptPage, remoteDescriptors, toolNames } from './wire.js';
+import { id, service, preset, parseControl, parseTranscriptPage, remoteDescriptors, toolNames, resultText, stages } from './wire.js';
 export const name = id;
-export const inject = ['agents', 'subagents', 'agentPresets', 'commands', 'typert', 'tools'];
+export const inject = ['agents', 'subagents', 'agentPresets', 'commands', 'typert', 'tools','llm'];
 class MeetingRoomService extends TypertRemoteService {
   constructor(ctx, engine) {
     super(ctx, service);
@@ -34,12 +34,19 @@ class MeetingRoomService extends TypertRemoteService {
 }
 const controlResult = (room) => {
   if (!room) return '当前主会话还没有会议。输入 /meeting-panel 打开右栏。';
-  const left = Math.max(0, Math.ceil((room.deadline - Date.now()) / 1000));
+  const left = room.phaseAt||room.endedAt?0:Math.max(0, Math.ceil((room.deadline - Date.now()) / 1000));
+  if(room.discussion.mode==='guided')return [
+    room.endedAt?'会议已结束':stages[room.discussion.stage]+' · '+room.discussion.submitted+'/'+room.discussion.expected+' 席完成',
+    room.posts.length+' 条发言',left+' 秒剩余','/meeting result 查看成果',
+  ].join(' · ');
   return `会议状态：${room.status}；子 Agent ${room.workers.length} 名；实际发言 ${room.posts.length} 条；剩余 ${left} 秒。详情请打开 /meeting-panel。`;
 };
 function parseLine(raw) {
   const input = raw.trim();
   if (!input || input === 'status') return { action: 'status' };
+  if(input==='result')return {action:'result'};
+  const quick=/^(decide|brainstorm|review)\s+([\s\S]+)$/.exec(input);
+  if(quick)return {action:'start',format:quick[1]==='decide'?'decision':quick[1],topic:quick[2],count:3,seconds:300,warning:30,replace:false};
   if (input === 'skip' || input === 'finish' || input === 'abort' || input === 'retry-synthesis' || input === 'continue') return { action: input };
   const transcript = /^transcript(?: (\d+))?$/.exec(input);
   if (transcript) return { action:'transcript', page:parseTranscriptPage(Number(transcript[1]??1)) };
@@ -54,8 +61,8 @@ function parseLine(raw) {
 export async function apply(ctx) {
   const engine = new MeetingEngine({
     isLive: agent => ctx.agents.get(agent.id) === agent,
-    synthesisBudget,
-    runSynthesis: (agent,prompt,onUnknown) => mainTurn(ctx,agent,prompt,onUnknown),
+    synthesisBudget: () => ({bytes:64_000,basis:'isolated-packet'}),
+    runSynthesis: (agent,prompt,signal) => mainTurn(ctx,agent,prompt,signal),
     capacity: agent => ctx.subagents.capacityOf(agent),
     start: (parent, w, prompt, signal) => ctx.subagents.startActivation({
       parent, provider: 'spawn', childId: w.id, name: w.name, label: w.role,
@@ -78,13 +85,17 @@ export async function apply(ctx) {
   ctx.typert.register({ package: id, face: 'host', schemas: [], invocations: remoteDescriptors });
   ctx.effect(() => ctx.commands.register({
     name: 'meeting', description: '主持 Agent 会议（不向主 Agent 提交模型发言）',
-    input: { hint: 'start 人数 时长秒 提醒秒 议题 | status | transcript [页码] | prompt 补充议题 | continue | timer 剩余秒 提醒秒 | skip | finish | abort | retry-synthesis' },
+    input: { hint: 'decide / brainstorm / review 议题 | result | start 人数 时长秒 提醒秒 议题 | status | transcript [页码] | prompt 补充议题 | continue | timer 剩余秒 提醒秒 | skip | finish | abort | retry-synthesis' },
     recordInput: false,
     handler: ({ agent, rawInput, signal }) => {
       try {
         signal.throwIfAborted();
         room.assertRoot(agent);
         const request = parseLine(rawInput);
+        if(request.action==='result'){
+          const data=engine.snapshot(agent.id);
+          return {kind:'success',text:data.room?resultText(data.room):controlResult(null)};
+        }
         // DSH classifies commands/execute as owner-only. Direct remote
         // callers additionally pass the explicit service owner check.
         if(request.action==='transcript'){

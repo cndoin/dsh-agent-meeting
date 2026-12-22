@@ -5,7 +5,13 @@
 
 ## 从 GitHub 拉取
 
-这是私有仓库，请用拥有权限的 GitHub 账号克隆。无需 npm 发布，也无需打开外部浏览器或给插件开端口。
+仓库已公开。首选方式：在 **DeepSeek Harness → 插件 → 添加插件** 粘贴下面这一行并安装：
+
+```text
+github:cndoin/dsh-agent-meeting
+```
+
+这个地址已在官方 DSH 0.3.0-rc.4 的干净配置中通过实际装包验证。无需 npm 发布，也无需打开外部浏览器或给插件开端口。也可以按下列方式克隆并从本地安装包安装：
 
 ```powershell
 git clone https://github.com/cndoin/dsh-agent-meeting.git

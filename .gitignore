@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+*.log
+*.tgz
+!dist/
+!dist/dsh-agent-meeting-0.2.0.tgz
+.DS_Store

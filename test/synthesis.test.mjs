@@ -30,5 +30,20 @@ test('bounded packet preserves at least one authoritative clip per speaker under
  const brief=buildBrief({id:'test',topic:'测'.repeat(1200),workers,posts,notes});
  assert.equal(brief.speakers.size,10);
  for(const w of workers) assert.ok(brief.evidence.some(p=>p.by===w.id));
- assert.ok(brief.prompt.length<8500,brief.prompt.length);
+ assert.equal(brief.coverage.mode,'partial');
+ assert.equal(brief.coverage.totalPosts,30);
+ assert.equal(new Set([...brief.coverage.fullPosts,...brief.coverage.excerptPosts,...brief.coverage.omittedPosts]).size,30);
+ assert.ok(Buffer.byteLength(brief.prompt,'utf8')<=24000);
+ assert.throws(()=>buildBrief({id:'test',topic:'x',workers,posts,notes},{bytes:300,basis:'test'}),/不足/);
+});
+
+test('a sufficient budget hands the main model complete exact dialogue, not only clipped excerpts',()=>{
+ const exact={...room,posts:room.posts.map(p=>({...p,at:13,text:p.text+'\n'+p.text.repeat(120)})),
+   hostPrompts:[{n:1,text:'追加议题\n仍保留换行',at:22}]};
+ const packet=buildBrief(exact);
+ assert.equal(packet.coverage.mode,'complete');
+ assert.deepEqual(packet.coverage.fullPosts,[1,2]);
+ assert.deepEqual(packet.coverage.hostPromptsIncluded,['H#1']);
+ assert.deepEqual(packet.evidence.map(p=>p.text),exact.posts.map(p=>p.text));
+ assert.ok(packet.prompt.includes(JSON.stringify(exact.hostPrompts[0].text)));
 });

@@ -11,7 +11,7 @@ function harness(options = {}) {
     runSynthesis(parent,prompt) {
       main.push({parent,prompt});
       if(options.busy && main.length===1)return null;
-      const packet=JSON.parse(prompt.split('以下是已冻结的议题、可核对节选和参会者自写笔记：\n')[1]);
+      const packet=JSON.parse(prompt.split('以下是已冻结的议题、原文或标明截取的发言、主持补充与参会者自写笔记：\n')[1]);
       return Promise.resolve(JSON.stringify({participants:packet.participants.filter(w=>w.posts).map(w=>({speaker:w.id,point:'定稿观点',refs:[packet.evidence.find(e=>e.by===w.id).id]})),
         consensus:[],dissent:[],open:[],actions:[]}));
     },
@@ -58,17 +58,24 @@ test('real-provider contract, FIFO floor, authentic peer reply, agent summary an
     assert.throws(()=>engine.speak(root,'伪装发言'),/不属于/);
     assert.throws(()=>engine.speak({id:a.id},'伪装发言'),/仅面向/);
     assert.throws(()=>engine.speak(b,'插队发言'),/发言权/);
-    assert.throws(()=>engine.speak(a,'引用不存在',44),/找不到/);
+    assert.throws(()=>engine.speak(a,'引用不存在',44),/独立开场/);
     assert.equal((await engine.waitForCue(a,new AbortController().signal)).kind,'floor');
     engine.speak(a,'先试离线小样');
     const awaitingReply = engine.waitForCue(a,new AbortController().signal);
     await done();
     assert.equal(engine.snapshot(root.id).room.floor.by,b.id);
     assert.equal((await engine.waitForCue(b,new AbortController().signal)).kind,'floor');
+    assert.deepEqual(engine.read(b).posts,[],'later opener cannot see early opener');
+    assert.throws(()=>engine.speak(b,'不能引用看不见的来源',1),/独立开场/);
+    engine.speak(b,'先分别提出验收条款');
+    await done();
+    engine.request(b,1);await done();
+    assert.equal((await engine.waitForCue(b,new AbortController().signal)).kind,'floor');
+    assert.deepEqual(engine.read(b).posts.map(p=>p.n),[1,2]);
     engine.speak(b,'反对：先列出验收口径',1);
     const reply = await awaitingReply;
     assert.equal(reply.kind,'peer');
-    assert.match(reply.text,new RegExp(room.workers[1].name+' 的 #2 回复你的 #1'));
+    assert.match(reply.text,new RegExp(room.workers[1].name+' 的 #3 回复你的 #1'));
     assert.ok(calls.every(c=>c.kind==='start'),'no cold resume or root delivery');
     engine.control(root,{action:'finish'});
     assert.equal(engine.snapshot(root.id).room.status,'summary');
@@ -197,4 +204,201 @@ test('a busy main waits for explicit retry; observer comments are not shared or 
   assert.equal(main.length,2);
   assert.doesNotMatch(exportText(engine.snapshot(root.id).room),/私有观察笔记/);
  } finally {engine.dispose();}
+});
+
+test('an explicit host prompt reaches every opened native worker without moving floor, timer, peer IDs or main model', async()=>{
+  const {root,root2,engine,live,main}=harness();
+  try{
+    engine.control(root,{...cfg,count:4});await done();
+    const staff=engine.snapshot(root.id).room.workers.map(w=>live.get(w.id));
+    for(let i=0;i<4;i++){
+      const actor=live.get(engine.snapshot(root.id).room.floor.by);
+      await engine.waitForCue(actor,new AbortController().signal);
+      engine.speak(actor,'独立开场 '+i);
+      await done();
+    }
+    const holder=staff[0];
+    const original=engine.snapshot(root.id).room.posts.find(p=>p.by!==holder.id);
+    engine.request(holder,original.n);await done();
+    const before=engine.snapshot(root.id).room;
+    assert.equal((await engine.waitForCue(holder,new AbortController().signal)).kind,'floor');
+    const waiting=staff.map(w=>engine.waitForCue(w,new AbortController().signal));
+    const text='可再讨论渠道 B。\n保留原换行及「引号」。';
+    const after=engine.control(root,{action:'prompt',text}).room;
+    assert.deepEqual(after.floor,before.floor);
+    assert.deepEqual(after.queue,before.queue);
+    assert.equal(after.deadline,before.deadline);
+    assert.equal(after.posts.length,4);
+    assert.equal(after.hostPrompts[0].notified,4);
+    assert.equal(after.hostPrompts[0].seen,4);
+    const delivered=await Promise.all(waiting);
+    assert.ok(delivered.every(c=>c.kind==='host'&&JSON.parse(c.text.split('\n')[1]).text===text));
+    assert.equal(engine.read(holder).hostPrompts[0].text,text);
+    assert.throws(()=>engine.speak(staff.find(w=>w!==holder),'未经授权抢麦'),/发言权/);
+    assert.throws(()=>engine.control(holder,{action:'prompt',text}),/没有可主持/);
+    assert.throws(()=>engine.transcript(holder,1),/没有可读/);
+    assert.throws(()=>engine.transcript(root2,1),/没有可读/);
+    const page=engine.transcript(root,2);
+    assert.equal(page.entries[0].kind,'host');
+    assert.equal(page.entries[0].authorId,root.id);
+    assert.equal(page.entries[0].text,text);
+    for(let i=0;i<5;i++)engine.control(root,{action:'continue'});
+    assert.equal(engine.transcript(root,3).entries[0].id,'H#5');
+    assert.equal(engine.snapshot(root.id).room.posts.length,4);
+    assert.equal(main.length,0);
+    engine.control(root,{action:'abort'});
+    assert.throws(()=>engine.control(root,{action:'continue'}),/没有可主持/);
+  } finally {engine.dispose();}
+});
+test('a late independent opener receives only shared agenda and its own role, with HOST held until opening/pass',async()=>{
+ const {root,engine,live}=harness();
+ try{
+  engine.control(root,{...cfg,count:2});await done();
+  const first=live.get(engine.snapshot(root.id).room.floor.by);
+  await engine.waitForCue(first,new AbortController().signal);
+  engine.speak(first,'早开场观点，仅向已完成开场者公开');
+  await done();
+  const late=live.get(engine.snapshot(root.id).room.floor.by);
+  engine.control(root,{action:'prompt',text:'主持补充也应在开场后读取'});
+  const before=engine.read(late);
+  assert.equal(before.phase,'independent-opening');
+  assert.equal(before.role,engine.rooms.get(root.id).workers.find(w=>w.id===late.id).role);
+  assert.deepEqual(before.posts,[]);
+  assert.deepEqual(before.roster,[]);
+  assert.deepEqual(before.hostPrompts,[]);
+  assert.equal((await engine.waitForCue(late,new AbortController().signal)).kind,'floor');
+  assert.throws(()=>engine.speak(late,'开场时不允许引用',1),/独立开场/);
+  engine.pass(late);
+  assert.equal((await engine.waitForCue(late,new AbortController().signal)).kind,'host');
+  assert.deepEqual(engine.read(late).posts.map(p=>p.n),[1]);
+  assert.equal(engine.read(late).phase,'public-discussion');
+ }finally{engine.dispose();}
+});
+test('host prompts do not seat children that already left, and pagination returns exact immutable ordered quotes', async()=>{
+ const {root,engine,live}=harness();
+ try {
+  engine.control(root,{...cfg,count:3});await done();
+  const internal=engine.rooms.get(root.id);
+  const away=internal.workers.find(w=>w.id!==internal.floor.by);
+  engine.workerLeft(internal,away,'test-finished');
+  const remaining=internal.workers.filter(w=>w!==away);
+  const active=live.get(internal.floor.by);
+  await engine.waitForCue(active,new AbortController().signal);
+  const quote='逐字原文 A\n保留两行，  不合并空格';
+  engine.speak(active,quote);
+  assert.ok(Object.isFrozen(internal.posts[0]));
+  assert.equal(engine.control(root,{action:'continue'}).room.hostPrompts[0].notified,remaining.length);
+  const original=engine.transcript(root,1);
+  assert.equal(original.entries[0].text,quote);
+  assert.equal(original.entries[0].authorId,active.id);
+  original.entries[0].text='外部改写';
+  assert.equal(engine.transcript(root,1).entries[0].text,quote);
+  assert.equal(engine.transcript(root,1).entries[1].id,'H#1');
+ }finally{engine.dispose();}
+});
+
+async function threeUnlinkedOpenings(engine,root,live,continuous=true){
+  engine.control(root,{...cfg,count:3,seconds:30,continuous});
+  await done();
+  const room=engine.rooms.get(root.id);
+  const waiting=new Map();
+  for(let i=0;i<3;i++){
+    const agent=live.get(room.floor.by);
+    await engine.waitForCue(agent,new AbortController().signal);
+    engine.speak(agent,'独立开场 '+i);
+    waiting.set(agent.id,engine.waitForCue(agent,new AbortController().signal).catch(()=>null));
+    await done();
+  }
+  assert.equal(room.floor,null);
+  assert.equal(room.posts.every(p=>p.replyTo===null),true);
+  return {room,waiting};
+}
+const clockRotation=(engine,room)=>{
+ clearTimeout(room.autoTimer);room.autoTimer=null;engine.rotate(room);
+};
+test('continuous mode gives every ready seat a fair new floor after unlinked openings; each reply cites another real author',async()=>{
+ const {root,engine,live,main}=harness();
+ try{
+  const {room,waiting}=await threeUnlinkedOpenings(engine,root,live);
+  assert.ok(room.autoTimer);
+  const order=[];
+  for(let round=0;round<3;round++){
+   clockRotation(engine,room);
+   const id=room.floor.by;
+   const actor=live.get(id);
+   order.push(id);
+   const cue=await waiting.get(id);
+   assert.equal(cue.kind,'floor');
+   assert.match(cue.text,/连续讨论/);
+   const target=room.posts.find(p=>p.n===room.floor.replyTo);
+   assert.ok(target&&target.by!==id);
+   engine.speak(actor,'有新证据 '+round,target.n);
+   waiting.set(id,engine.waitForCue(actor,new AbortController().signal).catch(()=>null));
+   await done();
+   for(const w of room.workers)if(!w.waiter&&w.id!==room.floor?.by)
+     waiting.set(w.id,engine.waitForCue(live.get(w.id),new AbortController().signal).catch(()=>null));
+  }
+  assert.equal(new Set(order).size,3);
+  assert.equal(room.discussion.round,2);
+  assert.equal(room.discussion.autoTurns,3);
+  assert.equal(room.posts.length,6);
+  assert.equal(main.length,0);
+  // Peer cues are real and may already have been taken. Re-park any child
+  // whose fixture wait was resolved so the scheduler can observe quiescence.
+  for(const w of room.workers)if(!w.waiter)waiting.set(w.id,engine.waitForCue(live.get(w.id),new AbortController().signal).catch(()=>null));
+  clockRotation(engine,room);
+  assert.equal(room.discussion.status,'budget');
+ }finally{engine.dispose();}
+});
+test('honest passes in a whole follow-up round pause auto-rotation without posts; opt-out stays parked',async()=>{
+ const {root,root2,engine,live,main}=harness();
+ try{
+  const {room,waiting}=await threeUnlinkedOpenings(engine,root,live);
+  for(let i=0;i<3;i++){
+   clockRotation(engine,room);
+   const actor=live.get(room.floor.by);
+   assert.equal((await waiting.get(actor.id)).kind,'floor');
+   engine.pass(actor);
+   waiting.set(actor.id,engine.waitForCue(actor,new AbortController().signal).catch(()=>null));
+   await done();
+  }
+  clockRotation(engine,room);
+  assert.equal(room.posts.length,3);
+  assert.equal(room.discussion.status,'quiet');
+  assert.equal(main.length,0);
+  const manual=await threeUnlinkedOpenings(engine,root2,live,false);
+  assert.equal(manual.room.autoTimer,null);
+  clockRotation(engine,manual.room);
+  assert.equal(manual.room.discussion.autoTurns,0);
+ }finally{engine.dispose();}
+});
+
+test('an older floor invitation stays readable and does not fabricate an edge if the worker omits reply_to',async()=>{
+ const {root,engine,live}=harness();
+ try{
+  engine.control(root,{...cfg,count:3,seconds:360});await done();
+  const room=engine.rooms.get(root.id);
+  const seat=()=>live.get(room.floor.by);
+  for(let i=0;i<3;i++){
+    const w=seat();await engine.waitForCue(w,new AbortController().signal);
+    engine.speak(w,'独立来源 '+i);await done();
+  }
+  const [a,b,c]=room.posts.map(p=>live.get(p.by));
+  for(let i=0;i<14;i++){
+    const w=i%2?b:c;
+    engine.request(w);await done();
+    await engine.waitForCue(w,new AbortController().signal);
+    engine.speak(w,'长场公开原文 '+i);await done();
+  }
+  assert.equal(room.posts.length,17);
+  assert.ok(!engine.read(b).posts.some(p=>p.n===1));
+  engine.request(b,1);await done();
+  await engine.waitForCue(b,new AbortController().signal);
+  const pinned=engine.read(b).posts.find(p=>p.n===1);
+  assert.equal(pinned.by,a.id);
+  assert.equal(pinned.text,'独立来源 0');
+  assert.ok(!engine.read(c).posts.some(p=>p.n===1));
+  engine.speak(b,'拿到原文但选择陈述独立观点');
+  assert.equal(room.posts.at(-1).replyTo,null);
+ }finally{engine.dispose();}
 });

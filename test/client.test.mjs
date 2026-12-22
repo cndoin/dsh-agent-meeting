@@ -22,7 +22,8 @@ test('packaged browser entry registers native slot, tab guide, owner RPC and /me
   assert.equal(registered.tab.guide[0].title(),'Agent 会议');
   assert.equal(registered.slot.key,registered.tab.id);
   assert.equal(registered.remote.descriptors[0].method,'snapshot');
-  assert.equal(registered.remote.descriptors[1].method,'control');
+  assert.equal(registered.remote.descriptors[1].method,'transcript');
+  assert.equal(registered.remote.descriptors[2].method,'control');
   assert.equal(registered.remote.descriptors[1].parameters[0].lookup,'agent');
   registered.command.ui.run({sessionId:'main'});
   assert.equal(registered.open,registered.tab.kind);

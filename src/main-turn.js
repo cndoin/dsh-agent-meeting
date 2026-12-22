@@ -1,10 +1,32 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm';
+// A conservative byte budget based only on public Session/Agent surfaces.
+// It is not a tokenizer estimate; an adapter may still refuse the next turn.
+export function synthesisBudget(parent) {
+  const fallback={bytes:24_000,basis:'conservative-default'};
+  try {
+    const last=parent.session.requestContext();
+    const current=parent.model.current();
+    if(!last?.contextWindow||!current||last.model!==current.model||last.provider!==current.provider)return fallback;
+    let used=0;
+    for(const message of parent.session.deriveMessages()){
+      used+=96;
+      for(const block of message.content){
+        if(block.type==='text'||block.type==='reasoning')used+=Buffer.byteLength(block.text??'','utf8');
+        else if(block.type==='tool_call')used+=Buffer.byteLength(block.arguments??'','utf8')+256;
+        else used+=4096; // conservative allowance for opaque file/image or provider-specific blocks
+      }
+      if(used>=last.contextWindow)break;
+    }
+    return {bytes:Math.max(0,Math.min(112_000,last.contextWindow-used-8192)),basis:'current-route-conservative-estimate'};
+  }catch{return fallback;}
+}
 // One actual main Agent follow-up, bound to its specific claimed inbox ID.
 // No fallback to reading generic transcript/latest assistant message.
 export function mainTurn(ctx, parent, prompt, onUnknown) {
-  if (parent.status !== 'idle' || parent.inbox.nextTurn.length || parent.inbox.nextStep.length) return null;
+  if (parent.status !== 'idle') return {unavailable:'busy',detail:'主会话仍在处理当前一轮；未提交综合。'};
+  if (parent.inbox.nextTurn.length || parent.inbox.nextStep.length) return {unavailable:'busy',detail:'主会话收件箱还有待处理消息；未提交综合。'};
   const goal = ctx.get('goals')?.get(parent);
-  if (goal?.phase === 'active') return null;
+  if (goal?.phase === 'active') return {unavailable:'busy',detail:'主会话仍有启用的目标任务；未插入会议综合。'};
   let run;
   try {
     // The maintenance lease proves true idle: public 'idle' also includes other maintenance.
@@ -13,8 +35,8 @@ export function mainTurn(ctx, parent, prompt, onUnknown) {
       return Promise.resolve();
     });
     void lease.catch(()=>{});
-    return run??null;
-  } catch { return null; }
+    return run??{unavailable:'busy',detail:'未取得主会话的空闲许可；未提交综合。'};
+  } catch { return {unavailable:'busy',detail:'主会话正在做维护或其他操作；未提交综合。'}; }
 }
 function admit(ctx,parent,prompt,onUnknown) {
   const input=createUserMessage({

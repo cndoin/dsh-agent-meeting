@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 416" role="img" aria-labelledby="title desc">
+  <title id="title">DSH Agent Meeting</title>
+  <desc id="desc">Cover art showing three independent speakers contributing to one cited meeting record. This illustration is not a screenshot.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#0b1b22"/>
+      <stop offset="1" stop-color="#10242b"/>
+    </linearGradient>
+    <radialGradient id="wash">
+      <stop stop-color="#38bda5" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#38bda5" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="points" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#86c6b8" fill-opacity=".20"/>
+    </pattern>
+    <clipPath id="frame">
+      <rect width="1280" height="416" rx="24"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="1280" height="416" fill="url(#bg)"/>
+    <ellipse cx="1014" cy="219" rx="350" ry="307" fill="url(#wash)"/>
+    <rect x="713" width="567" height="416" fill="url(#points)"/>
+    <path d="M0 373H1280M714 0V416" stroke="#97cebd" stroke-opacity=".10"/>
+    <rect x="1" y="1" width="1278" height="414" rx="24" fill="none" stroke="#97cebd" stroke-opacity=".30" stroke-width="2"/>
+    <g font-family="ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+      <rect x="56" y="50" width="260" height="35" rx="17.5" fill="#253a3a" stroke="#7cd7bb" stroke-opacity=".33"/>
+      <circle cx="74" cy="67.5" r="4" fill="#8df5d5"/>
+      <text x="87" y="72" fill="#a4ead8" font-size="13" font-weight="700" letter-spacing="1.45">DEEPSEEK HARNESS PLUGIN</text>
+      <text x="55" y="171" fill="#fcfffe" font-size="62" font-weight="760" letter-spacing="-2.5">DSH Agent</text>
+      <text x="55" y="247" fill="#a8f9e4" font-size="80" font-weight="780" letter-spacing="-3">Meeting</text>
+      <text x="59" y="302" fill="#c5d7d8" font-size="21">Independent voices. One cited record.</text>
+      <text x="59" y="396" fill="#94b2b1" font-size="12" font-weight="700" letter-spacing="1.65">NATIVE SIDEBAR  /  MODERATED DISCUSSION</text>
+      <text x="1224" y="396" text-anchor="end" fill="#94b2b1" font-size="12" font-weight="700" letter-spacing="1.65">DSH 0.3.0-RC.4</text>
+
+      <g fill="none" stroke-linecap="round">
+        <circle cx="993" cy="200" r="138" stroke="#61c4ac" stroke-opacity=".20"/>
+        <circle cx="993" cy="200" r="111" stroke="#61c4ac" stroke-opacity=".19" stroke-dasharray="2 7"/>
+        <path d="M838 109h43c26 0 39 12 39 37v24m-82 124h39c26 0 43-13 43-40v-22m-82-31h82" stroke="#71d7c1" stroke-opacity=".68" stroke-width="2"/>
+        <path d="M1058 201h47" stroke="#a8f9e4" stroke-width="2"/>
+      </g>
+      <g stroke-width="1.5" font-family="ui-monospace, 'SFMono-Regular', Consolas, monospace" font-weight="700" font-size="14" text-anchor="middle">
+        <rect x="781" y="88" width="58" height="42" rx="12" fill="#203b40" stroke="#8ad0eb"/>
+        <text x="810" y="114" fill="#b7ebfe">#1</text>
+        <rect x="781" y="180" width="58" height="42" rx="12" fill="#203f39" stroke="#8be5bc"/>
+        <text x="810" y="206" fill="#b2f9d6">#2</text>
+        <rect x="781" y="273" width="58" height="42" rx="12" fill="#383b39" stroke="#e4c5a3"/>
+        <text x="810" y="299" fill="#f5d7b1">#3</text>
+      </g>
+      <rect x="920" y="150" width="138" height="100" rx="16" fill="#102b32" stroke="#71d7c1" stroke-width="2"/>
+      <path d="M953 175h72v38h-37l-13 11v-11h-22z" fill="#244d4d" stroke="#a8f9e4" stroke-width="2" stroke-linejoin="round"/>
+      <path d="M969 189h39m-39 10h25" stroke="#a8f9e4" stroke-width="2" stroke-linecap="round"/>
+      <circle cx="1081" cy="201" r="4" fill="#a8f9e4"/>
+      <rect x="1105" y="157" width="110" height="86" rx="13" fill="#183536" stroke="#a8f9e4" stroke-width="2"/>
+      <path d="m1124 183 4 4 7-8m-11 21 4 4 7-8m-11 21 4 4 7-8m11-32h49m-49 17h38m-38 17h29" fill="none" stroke="#a8f9e4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="993" y="322" text-anchor="middle" fill="#b9d7d5" font-size="12" font-weight="700" letter-spacing="1.9">DISCUSSION</text>
+      <text x="1160" y="274" text-anchor="middle" fill="#b9d7d5" font-size="12" font-weight="700" letter-spacing="1.9">RESULTS</text>
+    </g>
+  </g>
+</svg>

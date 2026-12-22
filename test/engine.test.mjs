@@ -347,10 +347,11 @@ test('continuous mode gives every ready seat a fair new floor after unlinked ope
   // whose fixture wait was resolved so the scheduler can observe quiescence.
   for(const w of room.workers)if(!w.waiter)waiting.set(w.id,engine.waitForCue(live.get(w.id),new AbortController().signal).catch(()=>null));
   clockRotation(engine,room);
-  assert.equal(room.discussion.status,'budget');
+  assert.equal(room.discussion.round,3);
+  assert.ok(room.floor.automatic);
  }finally{engine.dispose();}
 });
-test('honest passes in a whole follow-up round pause auto-rotation without posts; opt-out stays parked',async()=>{
+test('honest passes in a whole follow-up round continue auto-rotation without posts; opt-out stays parked',async()=>{
  const {root,root2,engine,live,main}=harness();
  try{
   const {room,waiting}=await threeUnlinkedOpenings(engine,root,live);
@@ -364,7 +365,8 @@ test('honest passes in a whole follow-up round pause auto-rotation without posts
   }
   clockRotation(engine,room);
   assert.equal(room.posts.length,3);
-  assert.equal(room.discussion.status,'quiet');
+  assert.equal(room.discussion.round,3);
+  assert.ok(room.floor.automatic);
   assert.equal(main.length,0);
   const manual=await threeUnlinkedOpenings(engine,root2,live,false);
   assert.equal(manual.room.autoTimer,null);

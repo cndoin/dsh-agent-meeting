@@ -6,11 +6,11 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-v0.4.0 · DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
+v0.5.0 · DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
 
 </div>
 
-<p align="center"><img src="docs/media/v04-start.png" width="46%" alt="Choose a meeting format"><img src="docs/media/v04-done.png" width="46%" alt="Recommendation and actions with sources"></p>
+<p align="center"><img src="docs/media/v05-start.png" width="46%" alt="Choose a meeting format"><img src="docs/media/v05-done.png" width="46%" alt="Recommendation and actions with sources"></p>
 
 ## Install and start
 
@@ -21,7 +21,7 @@ This community plugin runs inside the native DSH right sidebar. Its panel and re
 3. Start with three seats and five minutes. Include the audience, options, constraints, and evidence in the topic. Private main-chat history is excluded.
 
 ```text
-https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.4.0/dist/dsh-agent-meeting-0.4.0.tgz
+https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.5.0/dist/dsh-agent-meeting-0.5.0.tgz
 ```
 
 For the bundled CLI with DSH closed, run `dsh plugin --profile desktop add <archive-url>` followed by `dsh plugin --profile desktop list`. To uninstall, run `dsh plugin --profile desktop remove dsh-agent-meeting`.
@@ -40,11 +40,11 @@ Quick commands use 3 seats and 300 seconds. The panel supports 2–10 native sub
 ### How it reaches an outcome
 
 1. Each seat proposes independently. A host prompt or a fast peer cannot influence a pending opening.
-2. Each reviewer gets a specific peer post with identifying metadata removed. Peers see completed rounds only. A normal full round gives every proposal one reviewer. Text can still reveal identity.
-3. Critiques return to the original author for revision, a first step and a measurable check. The meeting closes early when finished. A missed deadline retires that seat. Participants can pass. The timer bounds discussion, not synthesis.
-4. One tool-free request uses the main session’s selected model with an isolated evidence packet. The report checks references, speaker coverage, actions and remaining unknowns. If busy or invalid, real submissions remain readable and exportable. A citation identifies a source, not factual truth.
+2. Staggered turns rotate among available seats. Each turn has a frozen selection of public posts. Peers build on ideas, test assumptions and combine alternatives. Author metadata stays hidden but wording can reveal identity.
+3. Passing or submitting early keeps the clock running. Slow seats can rejoin. For a balanced 300-second brainstorm, revisions begin at 246 seconds. The discussion closes at the deadline unless the host intervenes, startup fails or everyone leaves. Synthesis takes additional time.
+4. One tool-free request uses the selected synthesis model with an isolated evidence packet. The report checks references, speaker coverage, actions and remaining unknowns. If busy or invalid, real submissions remain readable and exportable. A citation identifies a source, not factual truth.
 
-<p align="center"><img src="docs/media/v04-live.png" width="46%" alt="Parallel reviews"><img src="docs/media/v04-threads.png" width="46%" alt="Trace the proposal, review and revision"></p>
+<p align="center"><img src="docs/media/v05-live.png" width="46%" alt="Parallel reviews"><img src="docs/media/v05-threads.png" width="46%" alt="Trace the proposal, review and revision"></p>
 
 ## Read, moderate and hand off
 
@@ -55,6 +55,8 @@ Quick commands use 3 seats and 300 seconds. The panel supports 2–10 native sub
 
 ## Boundaries and verification
 
-Meetings use your DSH providers and can incur costs. Separate subagent sessions may use the same model. Participants have six meeting tools and no file, command, browsing or delegation access. The plugin does not verify external facts. See [Windows host verification](VERIFICATION.md) and [17 project references and design choices](docs/design.md). The screenshots use a scripted local model in an isolated DSH web profile.
+Choose models for individual seats and synthesis in **组队选模型**. Defaults follow the main session at launch. Balanced, fast and economical rotations target 12, 6 and 24 seconds respectively. Short meetings compress the spacing. Long meetings and faster pacing can consume significantly more tokens. The panel sums DSH usage receipts, flags missing reports and counts cache separately.
+
+Optional DSH search sends public keywords to your configured search provider and may incur additional charges. It adds a seventh tool to retrieve snippets and trace sources. File, command and delegation tools remain unavailable. The plugin does not verify external facts. See [Windows host verification](VERIFICATION.md) and [17 project references and design choices](docs/design.md). The screenshots use a scripted local model in an isolated DSH web profile.
 
 Build and test with Node.js 22 or later using `npm run build`, `npm test` and `npm pack`. Edit `src/panel-body.js`, `src/panel.css` and `src/wire.js` instead of the generated `client.js`.

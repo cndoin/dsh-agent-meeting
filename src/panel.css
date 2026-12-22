@@ -1,6 +1,6 @@
 .am-room .am-round-heading{display:flex;align-items:start;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.am-room .am-round-scroll{overflow:auto;max-width:100%;border:1px solid var(--am-line);border-radius:10px;background:var(--am-tint)}
-.am-room .am-round-board{position:relative;aspect-ratio:420/308;isolation:isolate}
+.am-room .am-round-scroll{width:min(100%,clamp(300px,58vh,580px));max-height:66vh;margin-inline:auto;overflow:auto;max-width:100%;border:1px solid var(--am-line);border-radius:10px;background:var(--am-tint)}
+.am-room .am-round-board{margin-inline:auto;position:relative;aspect-ratio:420/308;isolation:isolate}
 .am-room .am-round-svg{display:block;position:absolute;width:100%;height:100%;inset:0;overflow:hidden}
 .am-room .am-round-table{fill:var(--am-mild);stroke:var(--am-line);stroke-width:1.2}
 .am-room .am-round-spoke{stroke:var(--am-muted);stroke-width:1.4;stroke-dasharray:3 4;opacity:.72;pointer-events:none}
@@ -193,3 +193,16 @@
   .am-room .am-tab{padding-inline:1px;font-size:12px}
 }
 @container (max-width:300px){.am-room .am-steps li{flex-direction:column}.am-room .am-steps{justify-content:space-between}.am-room .am-steps li:not(:last-child):after{display:none}}
+.am-room .am-pace{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:var(--am-bg);padding:4px;border-radius:10px}
+.am-room .am-pace button{border:1px solid transparent;border-radius:7px;background:transparent;padding:5px;font-size:13px}
+.am-room .am-pace button[aria-pressed=true]{background:var(--am-mild);color:var(--am-accent);font-weight:650}
+.am-room .am-settings{display:grid;gap:8px;padding-block:6px;overflow-wrap:anywhere}
+.am-room .am-pick{display:grid;grid-template-columns:5em minmax(0,1fr);gap:6px;align-items:center;font-size:13px}
+.am-room .am-pick select{background:var(--am-bg);color:var(--am-fg);font:inherit;border:1px solid var(--am-line);border-radius:8px;padding:7px}
+.am-room .am-links{display:grid;gap:6px;overflow-wrap:anywhere;max-height:180px;overflow:auto}
+.am-room .am-links a{font-size:12px;color:var(--am-accent)}
+@container (min-width:920px){
+  .am-room>.am-top,.am-room>.am-body,.am-room>.am-topic,.am-room>.am-strip,.am-room>.am-controls{width:900px;margin-inline:auto}
+  .am-room>.am-controls{padding-inline:16px}
+  .am-room .am-round-seat-list{grid-template-columns:repeat(auto-fit,minmax(155px,1fr))}
+}

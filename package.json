@@ -1,6 +1,6 @@
 {
  "name":"dsh-agent-meeting",
- "version":"0.4.0",
+ "version":"0.5.0",
  "description":"Parallel proposals, blind peer review and actionable, cited briefs for DeepSeek Harness Desktop",
  "type":"module",
  "main":"./src/host.js",

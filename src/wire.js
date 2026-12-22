@@ -3,7 +3,7 @@ export const id = 'dsh-agent-meeting';
 export const service = 'agentMeetingRoom';
 export const tabKind = 'agent-meeting';
 export const preset = 'dsh-meeting-worker';
-export const toolNames = ['meeting_read', 'meeting_floor', 'meeting_speak', 'meeting_pass', 'meeting_wait', 'meeting_summary'];
+export const toolNames = ['meeting_read', 'meeting_floor', 'meeting_speak', 'meeting_pass', 'meeting_wait', 'meeting_summary','meeting_search'];
 const bounded = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 export const formats = {
   decision: {name:'方案决策', goal:'选出优先方案，写清取舍和改变选择的条件', hint:'要做什么选择？列出备选方案、资源和成功标准。'},
@@ -11,7 +11,13 @@ export const formats = {
   review: {name:'方案评审', goal:'找出关键风险，给出修复优先级和验收标准', hint:'贴入待审方案、已有证据和你最担心的失败情形。'},
   classic: {name:'自由圆桌', goal:'轮流举手发言，由主持人控制节奏', hint:'输入共同议题与背景。'},
 };
-export const stages = {proposal:'独立提案', review:'匿名互评', revision:'修订方案'};
+export const stages = {proposal:'独立提案', explore:'发散接力', review:'交叉质疑', combine:'重组验证', revision:'收束修订'};
+export const tempos = {steady:{label:'均衡',seconds:12},fast:{label:'密集',seconds:6},light:{label:'节省',seconds:24}};
+function parseRoute(value){
+  if(value==null)return null;
+  if(!bounded(value.provider,256)||!bounded(value.model,512))throw Error('请选择完整的模型与供应商');
+  return {provider:value.provider,model:value.model};
+}
 export function parseSettings(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('无效的会议设置');
   const { topic, count, seconds, warning } = value;
@@ -22,7 +28,12 @@ export function parseSettings(value) {
   // Pre-0.4 clients only understand the single-floor protocol.
   const format = value.format === undefined ? 'classic' : value.format;
   if (typeof format!=='string'||!Object.hasOwn(formats,format)) throw new Error('未知的会议形式');
-  return { topic: topic.trim(), count, seconds, warning, format, continuous: value.continuous !== false };
+  const tempo=value.tempo??'steady';
+  if(typeof tempo!=='string'||!Object.hasOwn(tempos,tempo))throw Error('无效的讨论节奏');
+  if(value.team!==undefined&&(!Array.isArray(value.team)||value.team.length!==count))throw Error('模型席位数与人数不符');
+  return { topic: topic.trim(), count, seconds, warning, format, continuous: value.continuous !== false,
+    team:Array.from({length:count},(_,i)=>parseRoute(value.team?.[i])),chair:parseRoute(value.chair),
+    tempo,web:value.web===true };
 }
 export function parseTimer(value) {
   const { seconds, warning } = parseSettings({ topic: '-', count: 2, ...value });
@@ -68,7 +79,7 @@ const remote = (method, parameters, result = snapshotCodec) => ({
 });
 const controlCodec = codec('Control', parseControl);
 export function parseTranscriptPage(page) {
-  if (!Number.isSafeInteger(page) || page < 1 || page > 100) throw new Error('原文页码必须为 1–100 的整数');
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw new Error('原文页码必须为 1–10000 的整数');
   return page;
 }
 const pageCodec = codec('TranscriptPage', parseTranscriptPage);
@@ -80,8 +91,24 @@ export const remoteDescriptors = [
   remote('snapshot', []),
   remote('transcript', [{ name:'page', wire:'page', source:'json', codec:pageCodec, strictCodec:pageCodec }], transcriptCodec),
   remote('control', [{ name: 'request', wire: 'request', source: 'json', codec: controlCodec, strictCodec: controlCodec }]),
+  remote('catalog', [],codec('Catalog',value=>{
+    if(!value||!Array.isArray(value.models))throw Error('模型目录格式错误');
+    return value;
+  })),
 ];
 export const remoteContribution = { package: id, descriptors: remoteDescriptors };
+function resourcesText(room){
+  const model=r=>r?r.provider+'/'+r.model:'主会话';
+  const usage=u=>u?.reported?u.total+' tokens（回报 '+u.reported+'/'+u.responses+'）':'未回报用量';
+  if(!room.usage&&!room.web)return [];
+  return [
+    ...room.workers.map(w=>w.role+' · '+model(w.route)+' · '+usage(w.usage)),
+    '会后综合 · '+model(room.chair)+' · '+usage(room.chairUsage),
+    '合计 · '+usage(room.usage),
+    ...(room.web?['DSH 搜索 '+room.research.requests+' 次，失败 '+room.research.failures+' 次，以下为检索结果',
+      ...room.research.sources.map(s=>s.id+' · '+s.title+' · '+s.url)]:[]),
+  ];
+}
 export function exportText(room) {
   const clocks = [`开始：${new Date(room.startedAt).toISOString()}`, room.endedAt ? `结束：${new Date(room.endedAt).toISOString()}` : '会议未结束'];
   return [
@@ -89,8 +116,8 @@ export function exportText(room) {
     `状态：${room.status}${room.incomplete ? '（不完整）' : ''}`,
     '参与者（均为独立 DSH 子会话）：',
     ...room.workers.map(w => `- ${w.name} / ${w.role} / ${w.status} / ${w.id}`),
-    '', '发言记录：',
-    ...room.posts.map(p => `[#${p.n}] ${room.workers.find(w => w.id === p.by)?.name ?? p.by}${p.replyTo ? ' ↪ #' + p.replyTo : ''}：${p.text}`
+    ...resourcesText(room),'', '发言记录：',
+    ...room.posts.map(p => `[#${p.n}] ${p.round?'第 '+p.round+' 轮 '+(stages[p.stage]??'')+' ':''}${(p.sourceIds??[]).join(',')} ${room.workers.find(w => w.id === p.by)?.name ?? p.by}${p.replyTo ? ' ↪ #' + p.replyTo : ''}：${p.text}`
       +(p.next_step?'\r\n第一步 · '+p.next_step+'\r\n验收 · '+p.success:'')),
     ...(room.hostPrompts?.length ? ['', '主持人补充（HOST；不是子 Agent 发言）：',
       ...room.hostPrompts.map(p => `[H#${p.n}] HOST / ${new Date(p.at).toISOString()}：${p.text}`)] : []),
@@ -108,13 +135,17 @@ export function contributions(room) {
   return room.workers.map(w=>latest.get(w.id)).filter(Boolean);
 }
 export function proposalThreads(posts) {
-  return posts.filter(p=>p.stage==='proposal').map(proposal=>{
-    const reviews=posts.filter(p=>p.stage==='review'&&p.replyTo===proposal.n);
-    // Attribute a revision to the proposal only when its actual reference
-    // leads back to that proposal, never just by seat or turn order.
-    const revision=posts.find(p=>p.stage==='revision'&&p.by===proposal.by&&reviews.some(q=>q.n===p.replyTo));
-    return {proposal,reviews,revision};
-  });
+  const threads=[],index=new Map();
+  for(const post of posts){
+    const root=index.get(post.replyTo);
+    if(root){root.branch.push(post);index.set(post.n,root);}
+    else{
+      const thread={proposal:post,branch:[]};
+      index.set(post.n,thread);
+      threads.push(thread);
+    }
+  }
+  return threads;
 }
 export function handoffText(room) {
   const sections=room.synthesis?.sections;
@@ -164,9 +195,12 @@ export function exportMarkdown(room) {
   const entries=[...room.posts,...(room.hostPrompts??[]).map(p=>({...p,host:true}))].sort((a,b)=>a.seq-b.seq);
   for(const p of entries){
     const author=p.host?'主持人':room.workers.find(w=>w.id===p.by)?.role;
-    lines.push('### '+(p.host?'H':'')+'#'+p.n+' · '+author+(p.stage?' · '+stages[p.stage]:'')+(p.replyTo?' → #'+p.replyTo:''),'',quote(p.text),'');
+    lines.push('### '+(p.host?'H':'')+'#'+p.n+' · '+author+(p.round?' · 第 '+p.round+' 轮':'')+(p.stage?' · '+stages[p.stage]:'')+(p.replyTo?' → #'+p.replyTo:''),'',quote(p.text),'');
+    if(p.sourceIds?.length)lines.push('来源 · '+p.sourceIds.join(', '),'');
     if(p.next_step)lines.push('第一步 · '+safeLine(p.next_step),'','验收 · '+safeLine(p.success),'');
   }
+  const resources=resourcesText(room);
+  if(resources.length)lines.push('## 模型、用量与检索','',...resources.map(x=>'- '+safeLine(x)),'');
   if(room.notes?.length){
     lines.push('## 参会笔记','');
     for(const note of room.notes)lines.push(room.workers.find(w=>w.id===note.by)?.role,'',quote(note.text),'');

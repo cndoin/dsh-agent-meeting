@@ -2,7 +2,7 @@ const h = React.createElement;
 const PHASE = { starting:'启动中', running:'讨论中', summary:'阶段一总结中', ended:'讨论已结束', aborted:'已叫停', failed:'启动失败' };
 const DISCUSSION = {
   opening:'首轮发言阶段', rotating:'正在分配下一轮', waiting:'等待实际发言',
-  budget:'已达讨论上限', quiet:'一轮没有新发言', insufficient:'可用席位不足', stopped:'讨论已停止',
+  insufficient:'可用席位不足', stopped:'讨论已停止',
 };
 const SYNTHESIS = {
   'not-ready':['等待阶段一','讨论证据尚未就绪。'],
@@ -31,9 +31,10 @@ const icon=(name,size=17)=>h('svg',{'aria-hidden':true,width:size,height:size,vi
   h('path',{d:paths[name]}));
 function Steps({room}){
   const isLive=['starting','running'].includes(room?.status);
-  const step=room?.discussion.round??0;
-  return h('ol',{className:'am-steps','aria-label':'讨论流程'},...['提案','互评','修订','成果'].map((title,i)=>{
-    const done=i===3?room?.synthesis.status==='done':room?.posts.some(p=>p.round===i+1)&&(step>i+1||!isLive);
+  const category={proposal:1,explore:1,review:2,combine:2,revision:3};
+  const step=category[room?.discussion.stage]??0;
+  return h('ol',{className:'am-steps','aria-label':'讨论流程'},...['发散','互评','收束','成果'].map((title,i)=>{
+    const done=i===3?room?.synthesis.status==='done':room?.posts.some(p=>category[p.stage]===i+1)&&(step>i+1||!isLive);
     const live=isLive?step===i+1:room?.synthesis.status==='queued'&&i===3;
     return h('li',{key:title,'data-state':done?'done':live?'live':'next','aria-current':live?'step':undefined},
       h('span',null,done?icon('done',13):i+1),title);
@@ -129,6 +130,9 @@ function Roundtable({ room, floor, stale, uid, visit, author, send, disabled }) 
   const detail=React.useRef(null);
   const top=React.useRef(null);
   const moveFocus=React.useRef(false);
+  React.useEffect(()=>{
+    top.current?.scrollIntoView({block:'start',behavior:'instant'});
+  },[]);
   const points=roundtableSeats(members);
   const dense=members.length>5;
   const queued=new Map(stale?[]:(room.queue??[]).map((q,i)=>[q.by,i+1]));
@@ -149,6 +153,7 @@ function Roundtable({ room, floor, stale, uid, visit, author, send, disabled }) 
   if (edge && !drawn.includes(edge)) drawn[drawn.length===drawCount?drawCount-1:drawn.length]=edge;
   const status = w=>stale?['unknown','未核对']:['已离开','启动失败'].includes(w.status)?['rest',w.status]
     :floor?.by===w.id?['floor','持麦']
+    :room.discussion?.mode==='guided'&&room.status==='running'?(w.waiting?['rest','已交 '+w.posted]:['floor',stages[w.stage]??'准备中'])
     :queued.has(w.id)?['queue','候场 '+queued.get(w.id)]
     :['rest',['ended','aborted','failed'].includes(room.status)?'会议已结束':w.status||'未就绪'];
   const memberName=w=>room.format?author(w.id):w.name||author(w.id);
@@ -181,7 +186,8 @@ function Roundtable({ room, floor, stale, uid, visit, author, send, disabled }) 
       h('div',null,h('h3',{tabIndex:-1,ref:top},'会议圆桌'),
         paragraph(members.length+' 位参会者 · '+posts.length+' 条已提交发言','am-muted')),
       members.length>0 && h('div',{className:'am-row','aria-label':'圆桌缩放'},
-        button('缩小',()=>setZoom(z=>Math.max(100,z-25)),zoom<=100),
+        button('缩小',()=>setZoom(z=>Math.max(75,z-25)),zoom<=75),
+        button(zoom===100?'适应窗口':zoom+'% · 复位',()=>setZoom(100),zoom===100),
         button('放大',()=>setZoom(z=>Math.min(175,z+25)),zoom>=175))),
     stale && paragraph('当前连接中断；席位状态未核对，发言依据上次记录。','am-muted'),
     !members.length ? paragraph('暂无参会者，会议开始后将自动布置席位。','am-muted') :
@@ -368,12 +374,13 @@ function EvidenceViews({ room, send, disabled, floor, stale }) {
           h('div',{ className:'am-post-head' },
             h('div',{ className:'am-row' }, h('span',{className:'am-avatar','data-index':room.workers.findIndex(w=>w.id===p.by)%4},author(p.by).slice(0,1)),
               by(p.by), h('span',{className:'am-id'},'#'+p.n),
-              p.stage&&h('span',{className:'am-muted'},stages[p.stage])),
+              p.stage&&h('span',{className:'am-muted'},'第 '+p.round+' 轮 · '+stages[p.stage])),
             timestamp(p.at, room.startedAt)),
           target && link(target.n,'回复 #'+target.n+' '+author(target.by)+'：'+excerpt(target.text,48),
             { 'data-back':true,'aria-label':'定位被回复的发言 #'+target.n+' '+author(target.by) }),
           p.replyTo != null && !target && paragraph('未找到被回复的发言。','am-muted'),
           paragraph(p.text),h(Task,{p}),
+          p.sourceIds?.length>0&&h(Links,{sources:room.research.sources.filter(s=>p.sourceIds.includes(s.id))}),
           h('button', {
             type:'button', className:'am-link', 'aria-expanded':isOpen, 'aria-controls':uid+'-thread-'+p.n,
             onClick:()=>setThread(isOpen?null:p.n),
@@ -408,11 +415,12 @@ function EvidenceViews({ room, send, disabled, floor, stale }) {
         h('div',{className:'am-row'},h('b',null,title),link(p.n)),paragraph(p.text),h(Task,{p}));
       return h(React.Fragment,null,h('h3',null,'提案如何演变'),
         !threads.length&&paragraph('收到提案后，可在这里对照原始想法与后续修订。','am-muted'),
-        ...threads.map(({proposal,reviews,revision})=>
+        ...threads.map(({proposal,branch})=>
           h('section',{className:'am-card am-thread',key:proposal.n},
-            h('h3',null,author(proposal.by)),step('初始提案',proposal),
-            ...reviews.map(p=>step(author(p.by)+'的质疑',p)),
-            revision?step('提案人修订',revision):paragraph('尚无直接引用这组互评的修订。','am-muted'))));
+            h('h3',null,author(proposal.by)+' · '+(1+branch.length)+' 条'),step(stages[proposal.stage],proposal),
+            branch.length>3&&h('details',{className:'am-details'},h('summary',null,'展开中间 '+(branch.length-3)+' 条演变'),
+              ...branch.slice(0,-3).map(p=>step(stages[p.stage]+' · '+author(p.by),p))),
+            ...branch.slice(-3).map(p=>step(stages[p.stage]+' · '+author(p.by),p)))));
     }
     return h(React.Fragment,null,
       h('div', { className:'am-controls-title' }, h('h3', null, '想法一览'), h('span',{className:'am-muted'},ideaRows.length+' 条原始记录')),
@@ -477,6 +485,50 @@ function EvidenceViews({ room, send, disabled, floor, stale }) {
   }
   return h('div',{ref:frame},topTabs(),tabPanel('discussion',discussion),tabPanel('roundtable',()=>h(Roundtable,{room,floor,stale,uid,visit,author,send,disabled})),tabPanel('ideas',ideas),tabPanel('outcome',outcomes));
 }
+const routeKey=route=>route?JSON.stringify([route.provider,route.model]):'';
+function TeamSettings({count,team,setTeam,catalog,refresh}){
+  const models=catalog.models;
+  const keys=Array.from({length:Math.min(10,Math.max(0,count))},(_,i)=>i);
+  const pick=(key,label)=>{
+    const current=routeKey(team[key]);
+    return h('label',{className:'am-pick',key},h('span',null,label),
+      h('select',{'aria-label':label,value:current,onChange:e=>{
+        const route=models.find(m=>routeKey(m)===e.target.value);
+        setTeam({...team,[key]:route?{provider:route.provider,model:route.model}:null});
+      }},
+        h('option',{value:''},'跟随主会话'+(catalog.current?' · '+catalog.current.model:'')),
+        current&&!models.some(m=>routeKey(m)===current)&&h('option',{value:current},team[key].model+' · 待核对'),
+        ...models.map(m=>h('option',{value:routeKey(m),key:routeKey(m)},m.providerName+' / '+m.model))));
+  };
+  const custom=keys.filter(k=>team[k]).length;
+  return h('details',{className:'am-details am-team',onToggle:e=>{if(e.target.open&&!models.length&&!catalog.busy)refresh();}},
+    h('summary',null,'组队选模型 · '+(custom||team.chair?custom+' 席指定'+(team.chair?'，指定综合模型':''):'跟随主会话')),
+    h('div',{className:'am-settings'},
+      ...keys.map(i=>pick(i,'席位 '+(i+1))),pick('chair','会后综合'),
+      catalog.error&&paragraph(catalog.error,'am-muted'),
+      !!catalog.unavailable&&paragraph(catalog.unavailable+' 个供应商目录暂未返回。','am-muted'),
+      h('div',{className:'am-row'},button(catalog.busy?'正在读取…':'刷新目录',refresh,catalog.busy),
+        button('全部跟随',()=>setTeam({}),!custom&&!team.chair))));
+}
+const usageLabel=u=>!u?.reported?'未回报用量':u.total.toLocaleString('zh-CN')+' tokens'+(u.reported<u.responses?' · 部分回报':'');
+function Meter({room}){
+  const {usage,research}=room;
+  if(!usage)return null;
+  const row=(label,route,u)=>h('li',{key:label},
+    h('strong',null,label),h('span',{className:'am-muted'},route?route.provider+' / '+route.model:'主会话'),
+    h('span',null,usageLabel(u)));
+  return h('details',{className:'am-details'},
+    h('summary',null,'模型与用量 · '+usageLabel(usage)+(room.web?' · 联网 '+research.requests+' 次':'')),
+    h('div',{className:'am-settings'},
+      h('ul',{className:'am-log'},...room.workers.map((w,i)=>row((i+1)+' '+w.role,w.route,w.usage)),row('会后综合',room.chair,room.chairUsage)),
+      paragraph('回报 '+usage.reported+'/'+usage.responses+' · 输入 '+usage.input+' · 输出 '+usage.output+' · 缓存读 / 写 '+usage.cacheRead+' / '+usage.cacheWrite+'。总数采用 DSH 回报，缓存不重复累加。未回报及搜索费用另计。','am-muted'),
+      room.web&&paragraph('搜索复用 '+research.hits+' 次 · 失败 '+research.failures+' 次 · '+research.sources.length+' 个来源','am-muted'),
+      room.web&&h(Links,{sources:research.sources})));
+}
+function Links({sources}){
+  return h('div',{className:'am-links'},...sources.map(s=>h('a',{key:s.id,href:s.url,rel:'noopener noreferrer',target:'_blank',title:s.snippet},
+    s.id+' · '+s.title)));
+}
 function apply(ctx) {
   // The namespace only exists after $mount. Request explicit Cordis access
   // in a nested fiber instead of adding a startup-time circular injection.
@@ -499,6 +551,20 @@ function apply(ctx) {
     const [seconds, setSeconds] = React.useState(300);
     const [warning, setWarning] = React.useState(30);
     const [replace, setReplace] = React.useState(false);
+    const [team,setTeam]=React.useState({});
+    const [web,setWeb]=React.useState(false);
+    const [tempo,setTempo]=React.useState('steady');
+    const [catalog,setCatalog]=React.useState({models:[]});
+    const refresh=async()=>{
+      setCatalog(prev=>({...prev,busy:true}));
+      try{
+        const {api,error}=await remoteReady;
+        if(error)throw error;
+        const res=await api.catalog(sessionId);
+        if(!res.ok)throw Error(res.error.message);
+        setCatalog(res.value);
+      }catch(e){setCatalog({models:[],error:textError(e)});}
+    };
     const [continuous, setContinuous] = React.useState(true);
     const [adjustSeconds, setAdjustSeconds] = React.useState(300);
     const [adjustWarning, setAdjustWarning] = React.useState(30);
@@ -562,7 +628,8 @@ function apply(ctx) {
     const guided=roundInfo?.mode==='guided';
     const startForm = () => h('form',{
       className:'am-compose', onSubmit:e=>{
-        e.preventDefault(); void send({action:'start',format,topic,count,seconds,warning,replace,continuous}); },
+        e.preventDefault(); void send({action:'start',format,topic,count,seconds,warning,replace,continuous,tempo,web,
+          team:Array.from({length:count},(_,i)=>team[i]??null),chair:team.chair??null}); },
     },
       h('div',{className:'am-intro'},
         h('div',{className:'am-row'},h('span',{className:'am-mark'},icon('meeting',23)),h('h2',null,'发起讨论')),
@@ -580,22 +647,28 @@ function apply(ctx) {
           }},onChange:e=>setTopic(e.target.value)})),
       h('div',{className:'am-plan'},
         h('div',{className:'am-controls-title'},
-          h('div',{className:'am-row'},icon('people'),h('strong',null,count+' 位 Agent'),icon('time'),h('span',null,'最多 '+(seconds%60===0?seconds/60+' 分钟':seconds+' 秒'))),
-          h('span',{className:'am-muted'},format==='classic'?'主持人控场':'完成即收束')),
+          h('div',{className:'am-row'},icon('people'),h('strong',null,count+' 位 Agent'),icon('time'),h('span',null,(seconds%60===0?seconds/60+' 分钟':seconds+' 秒'))),
+          h('span',{className:'am-muted'},format==='classic'&&!continuous?'手动控场':'到时收束')),
         format!=='classic'&&h(Steps,{}),
         h('details',{className:'am-details'},
           h('summary',null,'调整人数与计时'),
           h('div',{className:'am-fields'},number('Agent 人数',count,setCount,2,10),number('时长（秒）',seconds,v=>{setSeconds(v);if(v>=30&&warning>=v)setWarning(0);},30,3600),
-            number('提前提醒（秒）',warning,setWarning,0,Math.max(0,Number(seconds)-1))))),
+            number('提前提醒（秒）',warning,setWarning,0,Math.max(0,Number(seconds)-1)))),
+        (format!=='classic'||continuous)&&h('div',{className:'am-pace'},
+          ...Object.entries(tempos).map(([k,v])=>h('button',{type:'button',key:k,'aria-pressed':tempo===k,onClick:()=>setTempo(k)},v.label))),
+        (format!=='classic'||continuous)&&paragraph('目标约每 '+(format==='classic'?tempos[tempo].seconds:Math.min(tempos[tempo].seconds,Math.floor(seconds/5)))+' 秒轮转一遍，按响应速度调整。轮转越密集，用量越高。','am-muted'),
+        h(TeamSettings,{count,team,setTeam,catalog,refresh}),
+        h('label',{className:'am-check'},h('input',{type:'checkbox',checked:web,onChange:e=>setWeb(e.target.checked)}),'允许各席用 DSH 联网查证'),
+        web&&paragraph('检索词会发送给 DSH 配置的搜索服务，可能产生额外费用。请勿输入敏感议题。','am-muted')),
       format==='classic'&&h('label',{className:'am-check'},h('input',{type:'checkbox',checked:continuous,
-        onChange:e=>setContinuous(e.target.checked)}),'自动续轮，有新观点时继续发言'),
+        onChange:e=>setContinuous(e.target.checked)}),'自动轮换发言，持续到计时结束'),
       synthPending && paragraph('上一场仍在综合，请稍候。','am-muted'),
       room && h('label',{className:'am-check'},h('input',{type:'checkbox',checked:replace,disabled:synthPending,onChange:e=>setReplace(e.target.checked)}),
         '允许覆盖上一场记录，重要内容已导出'),
       h('button',{type:'submit',className:'am-button am-start','data-tone':'primary',
         disabled:disabled || synthPending || !topic.trim() || Boolean(room && !replace)},
         pending?'正在开始…':'开始会议',icon('go',18)),
-      paragraph('使用 DSH 当前模型，按供应商计费。只共享议题和本场材料。','am-muted am-foot'));
+      paragraph('按各席所用模型计费。可随时结束并整理。','am-muted am-foot'));
     return h('section',{ 'aria-label':'Agent 会议',className:'am-room' },
       h('style',null,STYLE),
       room&&h('header',{className:'am-top'},
@@ -616,17 +689,18 @@ function apply(ctx) {
         guided&&ticking&&!pollError&&h('div',{className:'am-livepanel'},
           h('div',{className:'am-controls-title',role:'status'},
             h('strong',null,stages[roundInfo.stage]+' · '+roundInfo.submitted+'/'+roundInfo.expected),
-            h('span',{className:'am-muted'},'本轮剩余 '+Math.max(0,Math.ceil((roundInfo.stageUntil-current.serverNow-Math.max(0,now-current.received))/1000))+' 秒')),
+            h('span',{className:'am-muted'},'第 '+roundInfo.round+' 轮 · '+(roundInfo.stage==='revision'?'整理行动':Math.max(0,Math.ceil((roundInfo.closeAt-room.deadline)/1000+left))+' 秒后收束'))),
           h('div',{className:'am-row'},...room.workers.map((w,i)=>h('span',{key:w.id,className:'am-person'},
             h('span',{className:'am-avatar','data-index':i%4},w.role[0]),w.role,
-            w.retired?'超时':w.status==='已离开'?'离开':w.completed===roundInfo.round?
-              room.posts.some(p=>p.by===w.id&&p.round===roundInfo.round)?icon('done',14):'让过':'…')))),
+            w.status==='已离开'?'离开':w.round!==roundInfo.round?(w.waiting?'待轮转':'思考中'):w.completed===w.round?
+              room.posts.some(p=>p.by===w.id&&p.round===w.round)?icon('done',14):'让过':'…')))),
         !guided&&ticking&&!pollError&&h('div',{className:'am-livepanel'},
-          h('div',{className:'am-row'},chip(roundInfo.mode==='continuous'?'第 '+roundInfo.round+' / '+roundInfo.maxRounds+' 轮':'手动延续'),
+          h('div',{className:'am-row'},chip(roundInfo.mode==='continuous'?'第 '+roundInfo.round+' 轮':'手动延续'),
             floor?'持麦 · '+author(floor.by):DISCUSSION[roundInfo.status]),
           !!room.queue.length&&paragraph('候场 · '+room.queue.map(q=>author(q.by)).join('、'),'am-muted'),
           h('details',{className:'am-details'},h('summary',null,'轮次与停止条件'),
-            paragraph(roundInfo.reason||'每席最多 '+roundInfo.maxPerAgent+' 条，整场最多 '+roundInfo.maxPosts+' 条。','am-muted'))),
+            paragraph(roundInfo.reason||(roundInfo.mode==='continuous'?'按时间轮换，让麦后仍会收到下一轮邀请。':'手动控场，每席最多 3 条。'),'am-muted'))),
+        h(Meter,{room}),
         active&&h('div',{className:'am-row'},
           ticking&&button('结束并整理',()=>void send({action:'finish'}),disabled,'primary'),
           !guided&&room.status==='running'&&button('继续讨论',()=>void send({action:'continue'}),disabled||room.hostPrompts.length>=8),

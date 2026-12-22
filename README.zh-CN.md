@@ -6,11 +6,11 @@
 
 [English](README.md) · 简体中文 · [日本語](README.ja.md)
 
-v0.4.0 · 适配 DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
+v0.5.0 · 适配 DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
 
 </div>
 
-<p align="center"><img src="docs/media/v04-start.png" width="46%" alt="选择讨论形式"><img src="docs/media/v04-done.png" width="46%" alt="会议简报、行动清单与验收条件"></p>
+<p align="center"><img src="docs/media/v05-start.png" width="46%" alt="选择讨论形式"><img src="docs/media/v05-done.png" width="46%" alt="会议简报、行动清单与验收条件"></p>
 
 ## 安装和第一次开会
 
@@ -19,7 +19,7 @@ v0.4.0 · 适配 DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
 3. 建议先用默认的 3 席、5 分钟。议题写明希望解决什么、资源上限和验收标准。插件不自动读取主聊天，请把关键资料直接写进议题。
 
 ```text
-https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.4.0/dist/dsh-agent-meeting-0.4.0.tgz
+https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.5.0/dist/dsh-agent-meeting-0.5.0.tgz
 ```
 
 命令行安装可在桌面端退出后使用内置 CLI，运行 `dsh plugin --profile desktop add <安装包链接>`，再用 `dsh plugin --profile desktop list` 核对。卸载用 `dsh plugin --profile desktop remove dsh-agent-meeting`。Windows 的内置 CLI 位于安装目录 `resources\runtime\cli\bin\dsh.cmd`。
@@ -35,28 +35,34 @@ https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.4.0/dist/dsh-agent
 
 前三条快捷命令默认 3 席 300 秒。侧栏可设 2–10 席、30–3600 秒，受 DSH 真实并发名额限制。自由圆桌的数字依次是人数、时长秒、提前提醒秒。已有会议时需在侧栏确认覆盖。
 
-## 为什么开完就有东西可看
+## 按时间推进讨论
 
-- **独立提案**时各席并行提交，先完成的人也读不到同轮内容。座位视角随会议形式变化。
-- **匿名互评**时工具隐藏同伴姓名、身份和角色，按真实编号分配对象。正常全员提交时，每条提案恰好被另一席审查一次。文字本身仍可能暴露身份。
-- **修订方案**时把质疑交回提案人，要求说明改变、理由、第一步和可观察的验收条件。没有新增可以让过。超时席位退出后续阶段，已提交内容保留。三轮完成立即收束，计时上限只约束讨论。
-- **会后综合**单独调用主会话所选模型，只传本场公开材料，不挂工具。三轮模式校验首选、行动、验收、待验证项、引用和发言人覆盖。主会话忙或综合格式不合格时仍可看各席最后提交、复制或导出。来源编号能核对出处，外部事实仍需实测。
+- **独立提案**时各席并行思考。初始视角只提供切入点，允许换位和改变立场。同一轮只看此前冻结的公开材料。
+- **发散接力、交叉质疑、重组验证**随时间轮换。头脑风暴给前期发散约 42% 的时间，决策约 28%，评审约 18%。按发言编号指定回应对象，隐藏同伴的身份字段。文本本身仍可能暴露身份。慢席可以补交，整轮让过会继续发新任务。
+- **收束修订**要求提出具体第一步和可观察的验收或停止条件。默认 300 秒的均衡会议在第 246 秒开始收束。讨论到时停止，未交的发言不入记录。启动失败、全员离开、主持人提前结束除外。自由圆桌保留单麦排队，自动续轮默认开启。
+- **会后综合**另计时间。使用指定模型，单独发送本场材料，工具关闭。过长时优先保留各席开场节选、最新提交及回应依据，面板显示遗漏。校验引用、发言人覆盖、行动与验收要求。主会话忙或综合格式有误时仍可导出原文。
 
-<p align="center"><img src="docs/media/v04-live.png" width="46%" alt="三席并行互评"><img src="docs/media/v04-threads.png" width="46%" alt="提案、质疑、修订的对应关系"></p>
+## 组队、用量与联网
+
+打开 [组队选模型](docs/media/v05-team.png) 从 DSH 目录给各席和会后综合单独选模型。未指定的席位使用开场时的主会话模型。均衡、密集、节省分别以约 12、6、24 秒轮转一遍为目标。短会自动压缩间隔。速度受模型延迟影响，工具、重试和搜索可能增加调用次数。长会和密集轮转会提高上下文与费用。**模型与用量** 按 DSH 回报计数，缓存不重复相加，未回报用量不作估算。
+
+勾选 **允许各席用 DSH 联网查证** 后，每席每轮可检索一次公开关键词。需要在 DSH 配好搜索服务，可能额外计费。搜索词会离开本机，敏感议题请关闭。结果为网页摘要，引用 S 编号可回查网页，搜索失败会记录。检索由模型按需发起，结果仍需核查。
+
+<p align="center"><img src="docs/media/v05-live.png" width="46%" alt="三席并行互评"><img src="docs/media/v05-threads.png" width="46%" alt="提案、质疑、修订的对应关系"></p>
 
 ## 主持与执行
 
 - **发言**支持按阶段、角色和关键词过滤。**圆桌**只用实际引用画有向箭头。**想法**展示同一条提案的质疑和修订。散会后进入 **成果**，点编号回到原文。
 - **复制执行任务**会带上行动、验收要求和相关原文，粘贴到主聊天后可接着推进。会议本身不会执行任务。**导出 MD** 包含成果和原始记录，**原文 TXT** 不含综合。私有评论不进模型或两种导出。重启宿主或覆盖前请先导出。
 - `/meeting result` 在主聊天查看简报，`/meeting transcript 2` 每页 4 条，读取不调用模型。全新空会话可能要有首条普通消息才显示命令结果，侧栏可直接查看。
-- `/meeting status` 看进度，`/meeting prompt 补充限制` 加入公开材料，每场最多 8 条，每条最多 800 字符。三轮模式在下一阶段和综合时可读。最后一轮的补充可能只进入综合。
-- `/meeting timer 180 20` 重设剩余时长和提醒。三轮模式会按剩余时长重新分配当前阶段的时间。自由圆桌另有 `/meeting skip` 与 `/meeting continue`。
+- `/meeting status` 看进度，`/meeting prompt 补充限制` 加入公开材料，每场最多 8 条，每条最多 800 字符。引导模式在下一阶段和综合时可读。最后一轮的补充可能只进入综合。
+- `/meeting timer 180 20` 重设剩余时长和提醒。引导模式会按剩余时长重新分配当前阶段的时间。自由圆桌另有 `/meeting skip` 与 `/meeting continue`。
 - `/meeting finish` 提前整理，`/meeting abort` 叫停且不综合，`/meeting retry-synthesis` 在主会话恢复空闲或综合失败时重试。每场最多实际提交两次综合请求。
 
 ## 限制与开发
 
-非官方社区插件，运行在 DSH 原生右栏，无额外服务和 API Key。讨论和综合按 DSH 当前供应商计费。不同子会话可能使用相同底模。每席只有六个会议工具，无法浏览网页、读写文件、运行命令或再委派。会议不跨宿主重启恢复。
+非官方社区插件，运行在 DSH 原生右栏，无额外服务和 API Key。讨论和综合按各席供应商计费。每席默认六个会议工具，开启检索后增加一个。无文件、命令或再委派工具。截图使用隔离环境中的测试模型。会议不跨宿主重启恢复。
 
-[17 个开源项目的对照与取舍](docs/design.md) · [宿主验收与限制](VERIFICATION.md) · [圆桌实拍](docs/media/v04-table.png) · [窄栏实拍](docs/media/v04-small.png)
+[17 个开源项目的对照与取舍](docs/design.md) · [宿主验收与限制](VERIFICATION.md) · [圆桌实拍](docs/media/v05-table.png) · [窄栏实拍](docs/media/v05-small.png)
 
 截图来自 Windows 上隔离的 DSH Web 配置，内容由脚本化测试模型提供。在 Node.js 22 及以上运行 `npm run build`、`npm test`、`npm pack`。编辑 `src/panel-body.js`、`src/panel.css` 和 `src/wire.js` 后重新构建生成的 `client.js`。

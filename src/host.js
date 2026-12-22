@@ -1,9 +1,10 @@
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
+import { modelCatalog, validateTeam, routeOf } from './resources.js';
 import { mainTurn } from './main-turn.js';
 import { MeetingEngine } from './engine.js';
 import { id, service, preset, parseControl, parseTranscriptPage, remoteDescriptors, toolNames, resultText, stages } from './wire.js';
 export const name = id;
-export const inject = ['agents', 'subagents', 'agentPresets', 'commands', 'typert', 'tools','llm'];
+export const inject = ['agents', 'subagents', 'agentPresets', 'commands', 'typert', 'tools','llm','web'];
 class MeetingRoomService extends TypertRemoteService {
   constructor(ctx, engine) {
     super(ctx, service);
@@ -18,7 +19,16 @@ class MeetingRoomService extends TypertRemoteService {
     }
   }
   snapshot(agent) { this.assertOwner(); this.assertRoot(agent); return this.engine.snapshot(agent.id); }
-  control(agent, request) { this.assertOwner(); return this.runControl(agent, request); }
+  async catalog(agent) {
+    this.assertOwner(); this.assertRoot(agent);
+    return {...await modelCatalog(this.ctx.llm),current:routeOf(agent.model.current())};
+  }
+  async control(agent, request) {
+    this.assertOwner(); this.assertRoot(agent);
+    const cfg=parseControl(request);
+    if(cfg.action==='start')await validateTeam(this.ctx.llm,cfg);
+    return this.runControl(agent,cfg);
+  }
   transcript(agent,page) { this.assertOwner(); this.assertRoot(agent); return this.engine.transcript(agent,page); }
   runControl(agent, request) {
     this.assertRoot(agent);
@@ -62,15 +72,17 @@ export async function apply(ctx) {
   const engine = new MeetingEngine({
     isLive: agent => ctx.agents.get(agent.id) === agent,
     synthesisBudget: () => ({bytes:64_000,basis:'isolated-packet'}),
-    runSynthesis: (agent,prompt,signal) => mainTurn(ctx,agent,prompt,signal),
+    runSynthesis: (...args) => mainTurn(ctx,...args),
+    search:(query,llmProvider,signal)=>ctx.web.search({query,llmProvider,maxResults:3},signal),
     capacity: agent => ctx.subagents.capacityOf(agent),
     start: (parent, w, prompt, signal) => ctx.subagents.startActivation({
       parent, provider: 'spawn', childId: w.id, name: w.name, label: w.role,
       prompt, signal, delivery: 'caller', agentPreset: preset, maxDepth: 1,
-      agentOptions: { maxTokens: 1800 },
+      agentOptions: { maxTokens: 1800, ...w.route },
     }),
     interrupt: (parent, target) => ctx.subagents.interrupt(target, { kind: 'ancestor', agent: parent }),
   });
+  ctx.on('session/event',(session,event)=>engine.receipt(session.id,event),{global:true});
   const room = new MeetingRoomService(ctx, engine);
   ctx.effect(() => () => engine.dispose(), 'meeting lifetime');
   const releasePreset = await ctx.agentPresets.register({

@@ -63,6 +63,7 @@ test('roundtable selection, evidence focus, zoom and authenticated host prompt c
  function list(n,match){return typeof n==='object'&&n?[...(match(n)?[n]:[]),...n.kids.flatMap(x=>list(x,match))]:[]}
  function label(n){return typeof n==='string'||typeof n==='number'?String(n):n?n.kids.map(label).join(''):''}
  let root=tree();
+ assert.equal(scroll,1,'bring the board into view on entry');
  const find=(tag,cond)=>list(root,x=>x.tag===tag&&cond(x))[0];
  const text=(tag,l)=>find(tag,x=>label(x).includes(l));
  assert.match(label(root),/1 条独立发言/);
@@ -75,13 +76,16 @@ test('roundtable selection, evidence focus, zoom and authenticated host prompt c
  assert.ok(text('h3','实际往来：乙 → 甲'));
  assert.ok(text('article','实边回复正文'));
  assert.ok(text('article','原发言逐字记录'));
- assert.equal(focus,1);assert.equal(scroll,1);
+ assert.equal(focus,1);assert.equal(scroll,2);
  text('button','回到发言 #2').props.onClick();assert.equal(lastPost,2);
  find('button',x=>x.props['aria-label']?.includes('席位 2')).props.onClick();root=tree();
  assert.ok(text('h3','乙的发言'));assert.ok(text('article','无效边不显示'));
  assert.equal(list(root,x=>x.props['data-round-edge']).length,1);
  text('button','放大').props.onClick();root=tree();
  assert.equal(find('div',x=>x.props.className==='am-round-board').props.style.width,'125%');
+ text('button','复位').props.onClick();root=tree();
+ text('button','缩小').props.onClick();root=tree();
+ assert.equal(find('div',x=>x.props.className==='am-round-board').props.style.width,'75%');
  find('textarea',()=>true).props.onChange({target:{value:'请再核对证据'}});root=tree();
  await find('form',()=>true).props.onSubmit({preventDefault(){}});
  root=tree();

@@ -14,7 +14,7 @@ const report=[
   '- 观点｜甲建议先做原型 [#1]',
   '- 观点｜乙反对先开发分享 [#2]',
 ].join('\n');
-async function setup(t,count=3,format='decision',summarize=()=>report){
+async function setup(t,count=3,format='decision',summarize=()=>report,seconds=120){
   const root={id:'main'};
   const children=[],calls=[],launch=[];
   let now=10000;
@@ -33,7 +33,7 @@ async function setup(t,count=3,format='decision',summarize=()=>report){
     },
   },()=>now);
   t.after(()=>engine.dispose());
-  engine.control(root,parseControl({action:'start',count,format,topic:'决策问题',seconds:120,warning:10}));
+  engine.control(root,parseControl({action:'start',count,format,topic:'决策问题',seconds,warning:10}));
   await tick();
   const room=engine.rooms.get(root.id);
   const speak=(c,body,extra={})=>{
@@ -51,88 +51,84 @@ test('new formats are explicitly whitelisted, legacy callers keep their floor',(
   for(const format of [null,'__proto__','toString','other',0])assert.throws(()=>parseControl({...cfg,format}),/会议形式/);
 });
 for(const [format,count,role] of [['decision',2,'方案设计'],['brainstorm',3,'从零构想'],['review',10,'故障推演']]){
-  test(format+': isolated parallel proposals, balanced blind reviews, revisions and immediate close',async t=>{
-    const {engine,root,children,calls,room,speak,wait,launch}=await setup(t,count,format);
+  test(format+': 300 seconds with independent openings, divergent turns, blind reviews and late delivery',async t=>{
+    const {engine,root,children,calls,room,speak,wait,launch,setNow}=await setup(t,count,format,undefined,300);
     assert.match(launch[0],new RegExp(role));
     assert.equal(room.floor,null);
     engine.control(root,{action:'prompt',text:'特别补充'});
-    const pending=[];
-    for(const c of [...children].reverse()){
+    for(const c of children){
       assert.deepEqual(engine.read(c).posts,[]);
       assert.deepEqual(engine.read(c).hostPrompts,[]);
       assert.throws(()=>engine.speak(c,'越阶段',null,{stage:'review'}),/阶段/);
       speak(c);
       assert.throws(()=>speak(c),/关闭/);
-      pending.push(wait(c));
     }
-    const cues=await Promise.all(pending);
-    for(const [i,cue] of cues.entries()){
+    const stages=new Set();
+    const d=room.discussion;
+    while(d.nextAt<room.deadline){
+      setNow(d.nextAt);
+      const now=d.nextAt;
+      advanceGuided(engine,room);
+      assert.equal(room.status,'running');
+      assert.ok(d.nextAt>now);
+      const seat=room.workers.findIndex(w=>w.cues.length);
+      assert.ok(seat>=0);
+      const c=children[seat];
+      const cue=await wait(c);
       assert.equal(cue.kind,'assignment');
       assert.match(cue.text,/特别补充/);
       assert.doesNotMatch(cue.text,/meet-/);
-      for(const w of room.workers)if(w.id!==children[count-1-i].id)assert.ok(!cue.text.includes('"role":"'+w.role+'"'));
-      for(const c of children)assert.ok(!cue.text.includes(c.id));
+      for(const other of children)assert.ok(!cue.text.includes(other.id));
+      const v=engine.read(c);
+      stages.add(v.stage);
+      assert.equal(v.stage==='revision',now>=d.closeAt);
+      assert.ok(v.posts.length<=8);
+      assert.ok(v.posts.every(p=>!('by' in p)&&room.posts[p.n-1].round<v.round));
+      assert.equal(v.posts.find(p=>p.n===v.reply_to).own,false);
+      assert.throws(()=>engine.speak(c,'自动邀请不是回复',undefined,{stage:v.stage}),/指定原文/);
+      assert.throws(()=>speak(c,'proposal '+seat),/相同/);
+      assert.throws(()=>speak(c,'过期',{round:1}),/轮次/);
+      if(v.stage==='revision')assert.throws(()=>speak(c,'缺少验收',{success:''}),/success/);
+      speak(c,v.stage+' '+seat+' '+v.round);
+      assert.equal(calls.length,0);
     }
+    assert.deepEqual([...stages],['explore','review','combine','revision']);
+    assert.ok(room.workers.every(w=>w.posted>=24));
     assert.equal(room.hostPrompts[0].seen.size,count);
-    const targets=new Set();
-    const next=[];
-    for(const c of children){
-      const v=engine.read(c);
-      assert.equal(v.stage,'review');
-      assert.equal(v.posts.length,count,'frozen, no in-round peer data');
-      assert.ok(!v.posts.some(p=>'by' in p));
-      assert.ok(!v.posts.find(p=>p.n===v.reply_to).own);
-      targets.add(v.reply_to);
-      assert.throws(()=>engine.speak(c,'自动邀请不是回复',undefined,{stage:'review'}),/指定原文/);
-      assert.throws(()=>speak(c,'proposal '+children.indexOf(c)),/相同/);
-      speak(c);
-      next.push(wait(c));
-    }
-    assert.equal(targets.size,count);
-    await Promise.all(next);
-    assert.equal(calls.length,0);
-    for(const c of children){
-      const v=engine.read(c);
-      const critique=v.posts.find(p=>p.n===v.reply_to);
-      assert.equal(critique.stage,'review');
-      assert.ok(v.posts.find(p=>p.n===critique.replyTo).own);
-      assert.throws(()=>speak(c,'缺少验收',{success:''}),/success/);
-      speak(c);
-    }
+    setNow(room.deadline);advanceGuided(engine,room);
     await tick();await tick();
     assert.equal(room.status,'ended');
-    assert.equal(room.posts.length,count*3);
+    assert.equal(room.incomplete,false);
     const threads=proposalThreads(room.posts);
     assert.equal(threads.length,count);
-    for(const {proposal,reviews,revision} of threads){
-      assert.equal(reviews.length,1);
-      assert.equal(revision.replyTo,reviews[0].n);
-      assert.equal(revision.by,proposal.by);
-    }
-    assert.equal(room.endedAt,room.startedAt,'does not consume wall clock by padding');
+    assert.equal(threads.reduce((n,x)=>n+x.branch.length,0),room.posts.length-count);
+    assert.equal(room.endedAt-room.startedAt,300000);
     assert.equal(calls.length,1);
     assert.match(calls[0].prompt,/4 人完成/);
-    if(count===2)assert.equal(room.synthesis.status,'done');
-    else assert.equal(room.synthesis.status,'failed','incomplete coverage is not promoted');
+    assert.equal(room.synthesis.status,count===2?'done':'failed');
   });
 }
-test('a stalled seat retires, cannot read later peers, and does not block surviving reviewers',async t=>{
-  const {engine,room,children,speak,setNow}=await setup(t);
-  const [a,b,c]=children;
-  speak(a);speak(b);await tick();
-  setNow(room.discussion.stageUntil);
-  advanceGuided(engine,room,true);
-  assert.equal(room.discussion.stage,'review');
-  assert.equal(room.discussion.expected,2);
-  assert.equal(room.incomplete,true);
-  assert.throws(()=>engine.read(c),/关闭/);
-  assert.throws(()=>engine.speak(c,'迟到',null,{stage:'proposal'}),/关闭/);
-  assert.notEqual(engine.read(a).reply_to,engine.read(b).reply_to);
+test('slow seat retains a frozen assignment and re-enters after peers have progressed',async t=>{
+  const {engine,children,room,setNow,speak,wait}=await setup(t);
+  const [slow,...fast]=children;
+  fast.forEach(c=>speak(c));
+  for(let i=0;i<14;i++){
+    setNow(room.discussion.nextAt);advanceGuided(engine,room);
+    for(const c of fast)if(room.workers.find(w=>w.id===c.id).cues.length){
+      await wait(c);speak(c,'new '+i);
+    }
+  }
+  assert.ok(room.discussion.round>=3);
+  assert.deepEqual(engine.read(slow).posts,[]);
+  speak(slow,'late');
+  setNow(room.discussion.nextAt);advanceGuided(engine,room);
+  assert.ok(engine.read(slow).round>1);
 });
 test('guided timer updates phase cutoff, explicit abort cancels waiters without a summary',async t=>{
   const {engine,children,speak,root,room,calls,wait}=await setup(t);
   engine.control(root,{action:'timer',seconds:60,warning:0});
-  assert.equal(room.discussion.stageUntil,10000+60*420);
+  assert.equal(room.deadline,70000);
+  assert.equal(room.discussion.nextAt,14000);
   speak(children[0]);
   const parked=wait(children[0]);
   engine.control(root,{action:'abort'});
@@ -141,21 +137,27 @@ test('guided timer updates phase cutoff, explicit abort cancels waiters without 
   assert.equal(calls.length,0);
   assert.equal(room.posts.length,1);
 });
-test('a completely empty stage stops early without fabricated proposals or paid synthesis',async t=>{
-  const {engine,children,room,calls}=await setup(t);
+test('a completely empty stage gets fresh tasks until deadline without fabricated proposals or paid synthesis',async t=>{
+  const {engine,children,room,calls,setNow}=await setup(t);
   children.forEach(c=>engine.pass(c));
+  setNow(room.discussion.nextAt);advanceGuided(engine,room);
+  assert.equal(room.status,'running');
+  assert.equal(engine.read(children[0]).reply_to,null);
+  setNow(room.deadline);advanceGuided(engine,room);
   await tick();
   assert.equal(room.status,'ended');
   assert.equal(calls.length,0);
   assert.match(resultText(room),/暂无已提交发言/);
 });
 test('failed synthesis keeps exact work and private notes out of exports, permits one explicit correction',async t=>{
-  const {engine,children,speak,root,room,calls}=await setup(t,2,'decision',n=>n===1?'随便总结':report);
-  for(let i=0;i<3;i++){
-    for(const c of children)speak(c);
-    await tick();
+  const {engine,children,speak,root,room,calls,setNow,wait}=await setup(t,2,'decision',n=>n===1?'随便总结':report);
+  for(const c of children)speak(c);
+  setNow(room.discussion.closeAt);
+  for(const c of children){
+    advanceGuided(engine,room);await wait(c);speak(c);setNow(room.discussion.nextAt);
   }
-  await tick();
+  setNow(room.deadline);advanceGuided(engine,room);
+  await tick();await tick();
   engine.control(root,{action:'comment',post:1,text:'保密备注'});
   assert.equal(room.synthesis.status,'failed');
   assert.throws(()=>handoffText(room),/行动清单/);

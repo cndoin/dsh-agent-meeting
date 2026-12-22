@@ -4,7 +4,7 @@ const clip = (value,max) => value.length > max ? value.slice(0,max-1)+'…' : va
 const utf8 = value => Buffer.byteLength(value,'utf8');
 const piece = (p,max) => ({
   id:p.n,by:p.by,at:p.at,replyTo:p.replyTo,
-  stage:p.stage,next_step:p.next_step,success:p.success,
+  stage:p.stage,round:p.round,sourceIds:p.sourceIds,next_step:p.next_step,success:p.success,
   text:max===undefined?p.text:clip(p.text,max),
   original:max===undefined||p.text.length<=max,
 });
@@ -25,6 +25,7 @@ export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-defa
   const workers=room.workers.map(w=>({id:w.id,role:w.role,posts:room.posts.filter(p=>p.by===w.id).length}));
   const hostPrompts=(room.hostPrompts??[]).map(({n,text,at})=>({id:'H#'+n,author:'HOST',text,at}));
   const notes=(room.notes??[]).map(n=>({by:n.by,note:clip(n.text,260),authoredClaim:true,truncated:n.text.length>260}));
+  const sources=new Map((room.research?.sources??[]).map(s=>[s.id,s]));
   const encode = (evidence,hosts,participantNotes) => {
     const seen=new Set(evidence.map(p=>p.id));
     const coverage={
@@ -38,7 +39,9 @@ export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-defa
       budgetBasis:budget.basis,
     };
     if(coverage.excerptPosts.length||coverage.omittedPosts.length||coverage.hostPromptsOmitted.length) coverage.mode='partial';
-    const packet={room:room.id,agenda:room.topic,totalPosts:room.posts.length,coverage,
+    const citations=[...new Set(evidence.flatMap(p=>p.sourceIds??[]))].map(id=>sources.get(id)).filter(Boolean)
+      .map(({id,title,url,snippet})=>({id,title,site:new URL(url).hostname,snippet:clip(snippet,160)}));
+    const packet={...(citations.length?{searchSnippets:citations}:{}),room:room.id,agenda:room.topic,totalPosts:room.posts.length,coverage,
       participants:workers,evidence,hostPrompts:hosts,participantNotes};
     return {prompt:intro+'\n'+JSON.stringify(packet),guided:room.guided,evidence,coverage,speakers:new Set(first.keys())};
   };
@@ -63,18 +66,29 @@ export function buildBrief(room, budget = {bytes:24_000,basis:'conservative-defa
   }
   // Keep actions and the critique they answer ahead of expanding opening excerpts.
   const remaining=room.posts.filter(q=>!priority.has(q.n));
-  const order=room.guided?[...remaining.reverse(),...eligible]:[...eligible,...remaining];
+  // Preserve the final choice of each seat, then its counterarguments,
+  // distinct evidence and earlier alternatives. Limit retries on huge rooms.
+  const newest=[...remaining].reverse();
+  const latestBySeat=new Map();
+  for(const p of remaining)latestBySeat.set(p.by,p);
+  const latest=[...latestBySeat.values()].reverse();
+  const addressed=latest.map(p=>room.posts[p.replyTo-1]).filter(p=>p&&!priority.has(p.n));
+  const samples=newest.filter(p=>p.sourceIds?.length||p.stage==='explore'||p.stage==='review');
+  const sampleStep=Math.max(1,Math.floor(samples.length/12));
+  const order=new Set([...latest,...addressed,...samples.filter((_,i)=>i%sampleStep===0),...newest,...eligible]);
+  let misses=0;
   for(const p of order){
+    if(misses>=15)break;
     const previous=priority.get(p.n);
     priority.set(p.n,piece(p));
     const consider=encode(sorted(),hosts,[]);
-    if(fits(consider)){chosen=consider;continue;}
+    if(fits(consider)){chosen=consider;misses=0;continue;}
     if(previous)priority.set(p.n,previous);
     else{
       priority.set(p.n,piece(p,90));
       const clipCandidate=encode(sorted(),hosts,[]);
       if(fits(clipCandidate))chosen=clipCandidate;
-      else priority.delete(p.n);
+      else {priority.delete(p.n);misses++;}
     }
   }
   const withNotes=encode(sorted(),hosts,notes);

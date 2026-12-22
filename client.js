@@ -7,7 +7,7 @@ const id = 'dsh-agent-meeting';
 const service = 'agentMeetingRoom';
 const tabKind = 'agent-meeting';
 const preset = 'dsh-meeting-worker';
-const toolNames = ['meeting_read', 'meeting_floor', 'meeting_speak', 'meeting_pass', 'meeting_wait', 'meeting_summary'];
+const toolNames = ['meeting_read', 'meeting_floor', 'meeting_speak', 'meeting_pass', 'meeting_wait', 'meeting_summary','meeting_search'];
 const bounded = (value, max) => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
 const formats = {
   decision: {name:'方案决策', goal:'选出优先方案，写清取舍和改变选择的条件', hint:'要做什么选择？列出备选方案、资源和成功标准。'},
@@ -15,7 +15,13 @@ const formats = {
   review: {name:'方案评审', goal:'找出关键风险，给出修复优先级和验收标准', hint:'贴入待审方案、已有证据和你最担心的失败情形。'},
   classic: {name:'自由圆桌', goal:'轮流举手发言，由主持人控制节奏', hint:'输入共同议题与背景。'},
 };
-const stages = {proposal:'独立提案', review:'匿名互评', revision:'修订方案'};
+const stages = {proposal:'独立提案', explore:'发散接力', review:'交叉质疑', combine:'重组验证', revision:'收束修订'};
+const tempos = {steady:{label:'均衡',seconds:12},fast:{label:'密集',seconds:6},light:{label:'节省',seconds:24}};
+function parseRoute(value){
+  if(value==null)return null;
+  if(!bounded(value.provider,256)||!bounded(value.model,512))throw Error('请选择完整的模型与供应商');
+  return {provider:value.provider,model:value.model};
+}
 function parseSettings(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('无效的会议设置');
   const { topic, count, seconds, warning } = value;
@@ -26,7 +32,12 @@ function parseSettings(value) {
   // Pre-0.4 clients only understand the single-floor protocol.
   const format = value.format === undefined ? 'classic' : value.format;
   if (typeof format!=='string'||!Object.hasOwn(formats,format)) throw new Error('未知的会议形式');
-  return { topic: topic.trim(), count, seconds, warning, format, continuous: value.continuous !== false };
+  const tempo=value.tempo??'steady';
+  if(typeof tempo!=='string'||!Object.hasOwn(tempos,tempo))throw Error('无效的讨论节奏');
+  if(value.team!==undefined&&(!Array.isArray(value.team)||value.team.length!==count))throw Error('模型席位数与人数不符');
+  return { topic: topic.trim(), count, seconds, warning, format, continuous: value.continuous !== false,
+    team:Array.from({length:count},(_,i)=>parseRoute(value.team?.[i])),chair:parseRoute(value.chair),
+    tempo,web:value.web===true };
 }
 function parseTimer(value) {
   const { seconds, warning } = parseSettings({ topic: '-', count: 2, ...value });
@@ -72,7 +83,7 @@ const remote = (method, parameters, result = snapshotCodec) => ({
 });
 const controlCodec = codec('Control', parseControl);
 function parseTranscriptPage(page) {
-  if (!Number.isSafeInteger(page) || page < 1 || page > 100) throw new Error('原文页码必须为 1–100 的整数');
+  if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw new Error('原文页码必须为 1–10000 的整数');
   return page;
 }
 const pageCodec = codec('TranscriptPage', parseTranscriptPage);
@@ -84,8 +95,24 @@ const remoteDescriptors = [
   remote('snapshot', []),
   remote('transcript', [{ name:'page', wire:'page', source:'json', codec:pageCodec, strictCodec:pageCodec }], transcriptCodec),
   remote('control', [{ name: 'request', wire: 'request', source: 'json', codec: controlCodec, strictCodec: controlCodec }]),
+  remote('catalog', [],codec('Catalog',value=>{
+    if(!value||!Array.isArray(value.models))throw Error('模型目录格式错误');
+    return value;
+  })),
 ];
 const remoteContribution = { package: id, descriptors: remoteDescriptors };
+function resourcesText(room){
+  const model=r=>r?r.provider+'/'+r.model:'主会话';
+  const usage=u=>u?.reported?u.total+' tokens（回报 '+u.reported+'/'+u.responses+'）':'未回报用量';
+  if(!room.usage&&!room.web)return [];
+  return [
+    ...room.workers.map(w=>w.role+' · '+model(w.route)+' · '+usage(w.usage)),
+    '会后综合 · '+model(room.chair)+' · '+usage(room.chairUsage),
+    '合计 · '+usage(room.usage),
+    ...(room.web?['DSH 搜索 '+room.research.requests+' 次，失败 '+room.research.failures+' 次，以下为检索结果',
+      ...room.research.sources.map(s=>s.id+' · '+s.title+' · '+s.url)]:[]),
+  ];
+}
 function exportText(room) {
   const clocks = [`开始：${new Date(room.startedAt).toISOString()}`, room.endedAt ? `结束：${new Date(room.endedAt).toISOString()}` : '会议未结束'];
   return [
@@ -93,8 +120,8 @@ function exportText(room) {
     `状态：${room.status}${room.incomplete ? '（不完整）' : ''}`,
     '参与者（均为独立 DSH 子会话）：',
     ...room.workers.map(w => `- ${w.name} / ${w.role} / ${w.status} / ${w.id}`),
-    '', '发言记录：',
-    ...room.posts.map(p => `[#${p.n}] ${room.workers.find(w => w.id === p.by)?.name ?? p.by}${p.replyTo ? ' ↪ #' + p.replyTo : ''}：${p.text}`
+    ...resourcesText(room),'', '发言记录：',
+    ...room.posts.map(p => `[#${p.n}] ${p.round?'第 '+p.round+' 轮 '+(stages[p.stage]??'')+' ':''}${(p.sourceIds??[]).join(',')} ${room.workers.find(w => w.id === p.by)?.name ?? p.by}${p.replyTo ? ' ↪ #' + p.replyTo : ''}：${p.text}`
       +(p.next_step?'\r\n第一步 · '+p.next_step+'\r\n验收 · '+p.success:'')),
     ...(room.hostPrompts?.length ? ['', '主持人补充（HOST；不是子 Agent 发言）：',
       ...room.hostPrompts.map(p => `[H#${p.n}] HOST / ${new Date(p.at).toISOString()}：${p.text}`)] : []),
@@ -112,13 +139,17 @@ function contributions(room) {
   return room.workers.map(w=>latest.get(w.id)).filter(Boolean);
 }
 function proposalThreads(posts) {
-  return posts.filter(p=>p.stage==='proposal').map(proposal=>{
-    const reviews=posts.filter(p=>p.stage==='review'&&p.replyTo===proposal.n);
-    // Attribute a revision to the proposal only when its actual reference
-    // leads back to that proposal, never just by seat or turn order.
-    const revision=posts.find(p=>p.stage==='revision'&&p.by===proposal.by&&reviews.some(q=>q.n===p.replyTo));
-    return {proposal,reviews,revision};
-  });
+  const threads=[],index=new Map();
+  for(const post of posts){
+    const root=index.get(post.replyTo);
+    if(root){root.branch.push(post);index.set(post.n,root);}
+    else{
+      const thread={proposal:post,branch:[]};
+      index.set(post.n,thread);
+      threads.push(thread);
+    }
+  }
+  return threads;
 }
 function handoffText(room) {
   const sections=room.synthesis?.sections;
@@ -168,9 +199,12 @@ function exportMarkdown(room) {
   const entries=[...room.posts,...(room.hostPrompts??[]).map(p=>({...p,host:true}))].sort((a,b)=>a.seq-b.seq);
   for(const p of entries){
     const author=p.host?'主持人':room.workers.find(w=>w.id===p.by)?.role;
-    lines.push('### '+(p.host?'H':'')+'#'+p.n+' · '+author+(p.stage?' · '+stages[p.stage]:'')+(p.replyTo?' → #'+p.replyTo:''),'',quote(p.text),'');
+    lines.push('### '+(p.host?'H':'')+'#'+p.n+' · '+author+(p.round?' · 第 '+p.round+' 轮':'')+(p.stage?' · '+stages[p.stage]:'')+(p.replyTo?' → #'+p.replyTo:''),'',quote(p.text),'');
+    if(p.sourceIds?.length)lines.push('来源 · '+p.sourceIds.join(', '),'');
     if(p.next_step)lines.push('第一步 · '+safeLine(p.next_step),'','验收 · '+safeLine(p.success),'');
   }
+  const resources=resourcesText(room);
+  if(resources.length)lines.push('## 模型、用量与检索','',...resources.map(x=>'- '+safeLine(x)),'');
   if(room.notes?.length){
     lines.push('## 参会笔记','');
     for(const note of room.notes)lines.push(room.workers.find(w=>w.id===note.by)?.role,'',quote(note.text),'');
@@ -178,12 +212,12 @@ function exportMarkdown(room) {
   return lines.join('\n');
 }
 
-const STYLE=".am-room .am-round-heading{display:flex;align-items:start;justify-content:space-between;gap:6px;flex-wrap:wrap}\n.am-room .am-round-scroll{overflow:auto;max-width:100%;border:1px solid var(--am-line);border-radius:10px;background:var(--am-tint)}\n.am-room .am-round-board{position:relative;aspect-ratio:420/308;isolation:isolate}\n.am-room .am-round-svg{display:block;position:absolute;width:100%;height:100%;inset:0;overflow:hidden}\n.am-room .am-round-table{fill:var(--am-mild);stroke:var(--am-line);stroke-width:1.2}\n.am-room .am-round-spoke{stroke:var(--am-muted);stroke-width:1.4;stroke-dasharray:3 4;opacity:.72;pointer-events:none}\n.am-room .am-round-line{stroke:var(--am-accent);stroke-width:2.3;fill:none;pointer-events:none}\n.am-room .am-round-arrow{fill:var(--am-accent)}\n.am-room .am-round-hit{stroke:transparent;stroke-width:19;fill:none;pointer-events:stroke;cursor:pointer}\n.am-room .am-round-edge[data-chosen=true] .am-round-line,.am-room .am-round-edge:hover .am-round-line{stroke-width:4}\n.am-room .am-round-seat,.am-room .am-round-pool{position:absolute;transform:translate(-50%,-50%);z-index:1;display:grid;justify-items:center;\n  align-content:center;gap:0;text-align:center;line-height:1.15;background:var(--am-bg);border:1px solid var(--am-muted);\n  border-radius:9px;font-size:clamp(10px,3.2cqw,13px);min-height:29px;padding:2px 4px;cursor:pointer;white-space:nowrap}\n.am-room .am-round-seat{width:clamp(33px,15.5%,70px)}\n.am-room .am-round-seat span,.am-room .am-round-pool span{font-size:clamp(9px,2.8cqw,11px);font-weight:550}\n.am-room .am-round-seat>span:not(.am-round-tag){max-width:100%;text-overflow:ellipsis;overflow:hidden}\n.am-room .am-round-pool{top:50%;left:50%;width:clamp(59px,25%,105px);min-height:35px;border-radius:99px}\n.am-room .am-round-seat[aria-pressed=true],.am-room .am-round-pool[aria-pressed=true],.am-room .am-round-seat[data-state=floor],\n.am-room .am-round-seat-list button[aria-pressed=true]{border-color:var(--am-accent);box-shadow:inset 0 0 0 1px var(--am-accent);background:var(--am-mild)}\n.am-room .am-round-seat[data-state=queue]{border-style:dashed}\n.am-room [data-dense=true] .am-round-seat{width:clamp(24px,8.5%,38px);min-height:25px;border-radius:99px;padding-inline:1px}\n.am-room .am-round-tag{position:absolute;right:-4px;top:-5px;background:var(--am-bg);border:1px solid var(--am-line);border-radius:99px;padding:1px}\n.am-room .am-round-legend{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}\n.am-room .am-round-legend span{display:inline-flex;align-items:center;gap:4px}\n.am-room .am-round-legend i{display:inline-block;width:16px;border-top:2px solid var(--am-accent)}\n.am-room .am-round-legend [data-line=spoke]{border-top:2px dashed var(--am-muted)}\n.am-room .am-round-seat-list,.am-room .am-round-exchanges{list-style:none;display:grid;gap:5px;padding:0}\n.am-room .am-round-seat-list button{width:100%;display:grid;gap:2px;overflow-wrap:anywhere}\n.am-room .am-round-exchanges li{display:grid;gap:5px}\n.am-room .am-round-detail h3,.am-room .am-round-heading h3{scroll-margin-block:58px 12px;overflow-wrap:anywhere}\n@media(forced-colors:active){\n  .am-room .am-round-line{stroke:LinkText}.am-room .am-round-arrow{fill:LinkText}\n  .am-room .am-round-seat[data-state=floor],.am-room .am-round-seat[aria-pressed=true]{border:2px solid Highlight}\n}\n.am-room {\n  --am-fg:var(--dsw-alias-label-primary,CanvasText);\n  --am-bg:var(--dsw-alias-bg-layer-1,Canvas);\n  --am-accent:light-dark(#087463,#5ddab8);\n  --am-solid:light-dark(#086b5c,#74e5c9);--am-on-solid:light-dark(#fff,#082a25);\n  --am-muted:color-mix(in srgb,var(--am-fg) 66%,var(--am-bg));\n  --am-line:color-mix(in srgb,var(--am-fg) 14%,var(--am-bg));\n  --am-tint:color-mix(in srgb,var(--am-fg) 3.5%,var(--am-bg));\n  --am-mild:color-mix(in srgb,var(--am-accent) 9%,var(--am-bg));\n  box-sizing:border-box; width:100%; height:100%; display:flex; flex-direction:column; min-width:0; min-height:0;\n  overflow:auto; overscroll-behavior:contain; container-type:inline-size;\n  color:var(--am-fg); background:var(--am-bg); font:14px/1.62 \"Segoe UI\",\"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;\n}\n.am-room * { box-sizing:border-box; min-width:0; }\n.am-room h2,.am-room h3,.am-room h4,.am-room p,.am-room ul,.am-room ol { margin:0; }\n.am-room p,.am-room li,.am-room td,.am-room summary { overflow-wrap:anywhere; }\n.am-room h2 {font-size:17px;line-height:1.3;font-weight:700}\n.am-room h3 {font-size:16px;line-height:1.4;font-weight:650}\n.am-room h4 {font-size:13px;font-weight:650}\n.am-room .am-muted {color:var(--am-muted);font-size:12px}\n.am-room .am-top {padding:14px 16px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap}\n.am-room .am-top-title,.am-room .am-row {display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}\n.am-room .am-mark {width:24px;height:24px;display:grid;place-items:center;background:var(--am-mild);border:1px solid var(--am-line);color:var(--am-fg);border-radius:7px}\n.am-room .am-chip {display:inline-flex;gap:5px;align-items:center;min-height:21px;padding:1px 6px;border:1px solid var(--am-line);border-radius:99px;font-size:11px;white-space:normal;font-weight:600}\n.am-room .am-dot {width:6px;height:6px;flex:none;border-radius:100%;background:currentColor}\n.am-room .am-live {background:var(--am-mild)}\n.am-room .am-live .am-dot {background:var(--am-accent)}\n.am-room .am-topic {padding:0 16px 12px;font-size:18px;line-height:1.45;font-weight:650;overflow-wrap:anywhere;white-space:pre-wrap}\n.am-room .am-strip {position:sticky;top:0;z-index:3;padding:4px 12px 6px;background:var(--am-bg);border-bottom:1px solid var(--am-line)}\n.am-room .am-tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:3px;border-radius:9px;background:var(--am-tint);border:1px solid var(--am-line)}\n.am-room button:not(:disabled),.am-room summary {cursor:pointer}\n.am-room button:disabled,.am-room input:disabled {opacity:.52}\n.am-room button,.am-room input,.am-room textarea {font:inherit;color:inherit}\n.am-room button:focus-visible,.am-room input:focus-visible,.am-room textarea:focus-visible,.am-room summary:focus-visible,.am-room [tabindex]:focus-visible {outline:2px solid var(--am-accent);outline-offset:2px}\n.am-room .am-tab,.am-room .am-button,.am-room .am-link {border:1px solid transparent;border-radius:6px;background:transparent;padding:4px 7px;min-height:27px}\n.am-room .am-tab {line-height:1.2;color:var(--am-muted);font-size:12px;font-weight:600}\n.am-room .am-tab[aria-selected=true] {color:var(--am-fg);background:var(--am-bg);border-color:var(--am-line)}\n.am-room .am-button {border-color:var(--am-line);text-align:left;font-size:13px;display:inline-flex;gap:6px;align-items:center;justify-content:center;min-height:32px;padding-inline:10px;border-radius:8px}\n.am-room .am-button[data-tone=primary] {background:var(--am-solid);color:var(--am-on-solid);border-color:var(--am-solid);font-weight:650}\n.am-room .am-link {border:0;padding-inline:3px;text-decoration:none;color:var(--am-accent);font-size:12px;text-align:left;font-weight:600}\n.am-room .am-link[data-back=true] {display:block;max-width:100%;padding:4px 7px;text-decoration:none;text-align:left;border-inline-start:2px solid var(--am-line);border-radius:0 5px 5px 0;background:var(--am-tint);margin:6px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.am-room .am-link[data-back=true]:hover {text-decoration:underline}\n@media(hover:hover) {\n  .am-room button:not(:disabled):not([data-tone=primary]):hover,.am-room summary:hover {background:var(--dsw-alias-interactive-bg-hover,var(--am-mild))}\n}\n.am-room .am-body {padding:14px 16px 12px;display:grid;align-content:start;gap:10px}\n.am-room .am-card {display:grid;gap:9px;padding:12px 14px;border:1px solid var(--am-line);border-radius:12px;background:var(--am-bg)}\n.am-room .am-controls {margin:0 16px 10px;display:grid;gap:10px}\n.am-room .am-controls-title {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}\n.am-room .am-clock {font-size:20px;line-height:1.1;letter-spacing:.025em;font-weight:650;font-variant-numeric:tabular-nums}\n.am-room .am-floor {display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 7px;border-radius:6px;background:var(--am-mild);font-weight:600;overflow-wrap:anywhere}\n.am-room .am-live-quiet {display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--am-accent);flex:none}\n.am-room .am-queue {display:flex;flex-wrap:wrap;gap:4px 7px;align-items:center}\n.am-room .am-error {border-inline-start:3px solid currentColor;padding:4px 8px;margin:4px 12px;font-size:12px}\n.am-room .am-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,108px),1fr));gap:8px}\n.am-room .am-field {display:grid;gap:3px;align-content:start}\n.am-room .am-field input,.am-room .am-field textarea {width:100%;padding:9px 10px;border:1px solid var(--am-line);border-radius:9px;background:var(--am-bg)}\n.am-room .am-field textarea {resize:vertical;min-height:56px}\n.am-room .am-check {display:flex;gap:5px;align-items:flex-start}\n.am-room .am-text {white-space:pre-wrap;overflow-wrap:anywhere}\n.am-room .am-stream {list-style:none;padding:0;display:grid;gap:7px}\n.am-room .am-post {border:1px solid var(--am-line);border-radius:13px;padding:13px 14px;scroll-margin-block:64px 12px}\n.am-room .am-post[data-highlight=true] {border-color:var(--am-accent);background:var(--am-mild)}\n.am-room .am-post-head {display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;align-items:baseline;margin-bottom:4px}\n.am-room .am-post-by {font-weight:650;overflow-wrap:anywhere}\n.am-room .am-id {font:600 11px ui-monospace,monospace;color:var(--am-muted)}\n.am-room .am-time {font-variant-numeric:tabular-nums;white-space:nowrap}\n.am-room .am-discussion-list {list-style:none;padding:0;display:grid;gap:5px}\n.am-room .am-discussion-list li+li {border-top:1px solid var(--am-line);padding-top:4px}\n.am-room .am-comment-area {display:grid;gap:7px;border-inline-start:2px solid var(--am-line);padding:2px 0 2px 8px}\n.am-room .am-comment-area form {display:grid;gap:4px}\n.am-room .am-table {width:100%;table-layout:fixed;border-collapse:collapse;background:var(--am-bg)}\n.am-room .am-table th,.am-room .am-table td {text-align:left;padding:6px 5px;vertical-align:top;border-bottom:1px solid var(--am-line)}\n.am-room .am-table th:last-child {width:72px}\n.am-room .am-table tr:last-child td {border-bottom:0}\n.am-room .am-sources {display:flex;flex-wrap:wrap;gap:0 5px;align-items:center}\n.am-room .am-stage {display:flex;gap:8px;align-items:baseline}\n.am-room .am-stage-index {font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--am-muted)}\n.am-room .am-outcomes {display:grid;gap:8px}\n.am-room .am-outcomes section {display:grid;gap:3px}\n.am-room .am-outcomes ul {list-style:none;padding:0;display:grid;gap:5px}\n.am-room .am-details summary {overflow-wrap:anywhere;font-weight:600;min-height:25px}\n.am-room .am-details[open] summary {margin-bottom:4px}\n.am-room .am-log {list-style:none;padding:0;display:grid;gap:4px}\n.am-room .am-log li {display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}\n.am-room .am-sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}\n@container (max-width:280px) {.am-room .am-body,.am-room .am-strip,.am-room .am-top,.am-room .am-topic{padding-inline:8px}.am-room .am-controls{margin-inline:8px}}\n.am-room>*,.am-room svg{flex-shrink:0}\n.am-room svg{vertical-align:middle}\n.am-room .am-compose{width:100%;max-width:690px;justify-self:center;display:grid;gap:18px;padding:8px 3px}\n.am-room .am-intro{padding:10px 0 3px;position:relative;isolation:isolate}\n.am-room .am-intro:before{content:\"\";position:absolute;inset:0 0 0 auto;width:44%;background:radial-gradient(circle,var(--am-accent) 1px,transparent 1.5px) 0 0/11px 11px;opacity:.23;mask-image:linear-gradient(90deg,transparent,black);z-index:-1}\n.am-room .am-intro h2{font-size:23px;letter-spacing:-.03em}\n.am-room .am-intro p{margin-top:8px;font-size:14px}\n.am-room .am-intro .am-mark{width:36px;height:36px;border-radius:11px;color:var(--am-accent);border:0}\n.am-room .am-modes{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}\n.am-room .am-modes button{display:flex;align-items:center;justify-content:center;gap:8px;flex-direction:column;font-size:13px;font-weight:600;color:var(--am-muted);border:1px solid var(--am-line);background:var(--am-bg);border-radius:12px;min-height:80px}\n.am-room .am-modes button[aria-pressed=true]{color:var(--am-accent);background:var(--am-mild);border-color:var(--am-accent);box-shadow:inset 0 0 0 .5px var(--am-accent)}\n.am-room .am-purpose{display:flex;align-items:center;gap:7px;margin-top:-9px;color:var(--am-accent);font-size:13px}\n.am-room .am-agenda{gap:8px}\n.am-room .am-agenda textarea{padding:13px 14px;line-height:1.75;border-radius:12px;min-height:116px;font-size:15px}\n.am-room .am-agenda textarea:focus{outline:0;border-color:var(--am-accent);box-shadow:0 0 0 3px var(--am-mild)}\n.am-room .am-agenda textarea::placeholder{color:var(--am-muted)}\n.am-room .am-plan,.am-room .am-livepanel{padding:14px;background:var(--am-tint);border-radius:13px;display:grid;gap:12px}\n.am-room .am-plan .am-row svg:nth-of-type(2){margin-left:10px}\n.am-room .am-plan svg,.am-room .am-top-title,.am-room .am-chip.am-live,.am-room .am-person svg{color:var(--am-accent)}\n.am-room .am-plan details{border-top:1px solid var(--am-line);padding-top:10px}\n.am-room .am-plan summary,.am-room .am-controls summary{font-size:13px;color:var(--am-muted);font-weight:500;min-height:20px}\n.am-room .am-steps{list-style:none;display:flex;gap:7px;padding:5px 0;font-size:13px;font-weight:600;color:var(--am-muted)}\n.am-room .am-steps li{display:flex;align-items:center;gap:5px;flex:auto}\n.am-room .am-steps li:last-child{flex:none}\n.am-room .am-steps li:not(:last-child):after{content:\"\";height:1px;flex:auto;background:var(--am-line);margin-left:3px}\n.am-room .am-steps span,.am-room .am-num,.am-room .am-avatar{display:inline-grid;place-items:center;width:23px;height:23px;border-radius:50%;color:var(--am-accent);background:var(--am-mild);font-size:12px;font-weight:650;flex:none}\n.am-room .am-steps [data-state=live],.am-room .am-steps [data-state=done]{color:var(--am-accent)}\n.am-room .am-steps [data-state=live] span{box-shadow:0 0 0 3px var(--am-mild);color:var(--am-on-solid);background:var(--am-solid)}\n.am-room .am-start{font-size:15px;min-height:46px;border-radius:12px;gap:12px}\n.am-room .am-button[data-tone=primary]:hover:not(:disabled){filter:brightness(1.1)}\n.am-room .am-foot{text-align:center;margin-top:-8px}\n.am-room .am-clock[data-warn=true]{color:light-dark(#b8540d,#ffd395)}\n.am-room .am-person{display:inline-flex;align-items:center;gap:5px;font-size:13px}\n.am-room .am-avatar[data-index=\"1\"]{color:light-dark(#7551a3,#d8b6fc);background:light-dark(#f1eafa,#4e395f)}\n.am-room .am-avatar[data-index=\"2\"]{color:light-dark(#a24912,#ffbc87);background:light-dark(#fff0df,#553823)}\n.am-room .am-avatar[data-index=\"3\"]{color:light-dark(#2b5995,#abcaff);background:light-dark(#e3eeff,#1a3965)}\n.am-room .am-strip{padding-inline:16px;border:0}\n.am-room .am-tabs{border:0;padding:4px}\n.am-room .am-tab{font-size:13px;min-height:32px}\n.am-room .am-tab[aria-selected=true]{color:var(--am-accent);box-shadow:0 1px 3px #0000000a}\n.am-room .am-search input,.am-room .am-search select{background:var(--am-bg);color:var(--am-fg);border:1px solid var(--am-line);padding:7px 9px;border-radius:8px;font:inherit;font-size:13px}\n.am-room .am-search input{flex:1;min-width:84px}\n.am-room .am-post-head{align-items:center;margin-bottom:7px}\n.am-room .am-post>.am-text,.am-room .am-action .am-text{line-height:1.75}\n.am-room .am-answer{padding:16px;display:grid;gap:7px;border-radius:14px;background:var(--am-mild);border:1px solid color-mix(in srgb,var(--am-accent) 25%,transparent)}\n.am-room .am-answer h4,.am-room .am-accept{color:var(--am-accent);display:flex;align-items:center;gap:6px}\n.am-room .am-answer .am-text{font-size:16px;line-height:1.75;font-weight:550}\n.am-room .am-outcomes{gap:10px}\n.am-room .am-action{display:flex;align-items:start;gap:11px;border-bottom:1px solid var(--am-line);padding:5px 1px 10px}\n.am-room .am-action h4{font-size:14px}\n.am-room .am-accept{font-size:13px;margin:4px 0}\n.am-room .am-task{background:var(--am-tint);padding:8px 10px;border-radius:8px;font-size:13px;margin-top:8px;overflow-wrap:anywhere}\n.am-room .am-task b{color:var(--am-accent);margin-right:10px}\n.am-room .am-thread-step{border-inline-start:2px solid var(--am-line);padding-inline-start:12px}\n.am-room .am-thread-step b{font-size:13px;color:var(--am-muted)}\n.am-room .am-thread-step:nth-child(3){border-color:light-dark(#d39552,#e5b882)}\n.am-room .am-thread-step:nth-child(4){border-color:var(--am-accent)}\n.am-room .am-sources{margin-top:5px}\n.am-room .am-sources button{background:var(--am-tint);border:1px solid var(--am-line);min-height:22px;line-height:1.1;padding:3px 6px;font-variant-numeric:tabular-nums}\n.am-room .am-round-scroll{background:radial-gradient(circle,var(--am-line) .8px,transparent 1px) 0 0/12px 12px}\n.am-room .am-round-seat{min-height:42px;border-color:var(--am-line);box-shadow:0 2px 4px #0000000d}\n.am-room .am-round-pool{color:var(--am-accent);border-color:var(--am-accent);min-height:47px}\n@container (max-width:390px){\n  .am-room .am-modes{grid-template-columns:repeat(2,1fr)}\n  .am-room .am-modes button{flex-direction:row;min-height:45px}\n  .am-room .am-compose{gap:15px;padding-inline:0}\n  .am-room .am-steps{font-size:12px;gap:4px}\n  .am-room .am-steps li{gap:3px}\n  .am-room .am-steps span{width:19px;height:19px}\n  .am-room .am-top,.am-room .am-strip,.am-room .am-topic,.am-room .am-body{padding-inline:10px}\n  .am-room .am-controls{margin-inline:10px}\n  .am-room .am-tab{padding-inline:1px;font-size:12px}\n}\n@container (max-width:300px){.am-room .am-steps li{flex-direction:column}.am-room .am-steps{justify-content:space-between}.am-room .am-steps li:not(:last-child):after{display:none}}\n";
+const STYLE=".am-room .am-round-heading{display:flex;align-items:start;justify-content:space-between;gap:6px;flex-wrap:wrap}\n.am-room .am-round-scroll{width:min(100%,clamp(300px,58vh,580px));max-height:66vh;margin-inline:auto;overflow:auto;max-width:100%;border:1px solid var(--am-line);border-radius:10px;background:var(--am-tint)}\n.am-room .am-round-board{margin-inline:auto;position:relative;aspect-ratio:420/308;isolation:isolate}\n.am-room .am-round-svg{display:block;position:absolute;width:100%;height:100%;inset:0;overflow:hidden}\n.am-room .am-round-table{fill:var(--am-mild);stroke:var(--am-line);stroke-width:1.2}\n.am-room .am-round-spoke{stroke:var(--am-muted);stroke-width:1.4;stroke-dasharray:3 4;opacity:.72;pointer-events:none}\n.am-room .am-round-line{stroke:var(--am-accent);stroke-width:2.3;fill:none;pointer-events:none}\n.am-room .am-round-arrow{fill:var(--am-accent)}\n.am-room .am-round-hit{stroke:transparent;stroke-width:19;fill:none;pointer-events:stroke;cursor:pointer}\n.am-room .am-round-edge[data-chosen=true] .am-round-line,.am-room .am-round-edge:hover .am-round-line{stroke-width:4}\n.am-room .am-round-seat,.am-room .am-round-pool{position:absolute;transform:translate(-50%,-50%);z-index:1;display:grid;justify-items:center;\n  align-content:center;gap:0;text-align:center;line-height:1.15;background:var(--am-bg);border:1px solid var(--am-muted);\n  border-radius:9px;font-size:clamp(10px,3.2cqw,13px);min-height:29px;padding:2px 4px;cursor:pointer;white-space:nowrap}\n.am-room .am-round-seat{width:clamp(33px,15.5%,70px)}\n.am-room .am-round-seat span,.am-room .am-round-pool span{font-size:clamp(9px,2.8cqw,11px);font-weight:550}\n.am-room .am-round-seat>span:not(.am-round-tag){max-width:100%;text-overflow:ellipsis;overflow:hidden}\n.am-room .am-round-pool{top:50%;left:50%;width:clamp(59px,25%,105px);min-height:35px;border-radius:99px}\n.am-room .am-round-seat[aria-pressed=true],.am-room .am-round-pool[aria-pressed=true],.am-room .am-round-seat[data-state=floor],\n.am-room .am-round-seat-list button[aria-pressed=true]{border-color:var(--am-accent);box-shadow:inset 0 0 0 1px var(--am-accent);background:var(--am-mild)}\n.am-room .am-round-seat[data-state=queue]{border-style:dashed}\n.am-room [data-dense=true] .am-round-seat{width:clamp(24px,8.5%,38px);min-height:25px;border-radius:99px;padding-inline:1px}\n.am-room .am-round-tag{position:absolute;right:-4px;top:-5px;background:var(--am-bg);border:1px solid var(--am-line);border-radius:99px;padding:1px}\n.am-room .am-round-legend{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px}\n.am-room .am-round-legend span{display:inline-flex;align-items:center;gap:4px}\n.am-room .am-round-legend i{display:inline-block;width:16px;border-top:2px solid var(--am-accent)}\n.am-room .am-round-legend [data-line=spoke]{border-top:2px dashed var(--am-muted)}\n.am-room .am-round-seat-list,.am-room .am-round-exchanges{list-style:none;display:grid;gap:5px;padding:0}\n.am-room .am-round-seat-list button{width:100%;display:grid;gap:2px;overflow-wrap:anywhere}\n.am-room .am-round-exchanges li{display:grid;gap:5px}\n.am-room .am-round-detail h3,.am-room .am-round-heading h3{scroll-margin-block:58px 12px;overflow-wrap:anywhere}\n@media(forced-colors:active){\n  .am-room .am-round-line{stroke:LinkText}.am-room .am-round-arrow{fill:LinkText}\n  .am-room .am-round-seat[data-state=floor],.am-room .am-round-seat[aria-pressed=true]{border:2px solid Highlight}\n}\n.am-room {\n  --am-fg:var(--dsw-alias-label-primary,CanvasText);\n  --am-bg:var(--dsw-alias-bg-layer-1,Canvas);\n  --am-accent:light-dark(#087463,#5ddab8);\n  --am-solid:light-dark(#086b5c,#74e5c9);--am-on-solid:light-dark(#fff,#082a25);\n  --am-muted:color-mix(in srgb,var(--am-fg) 66%,var(--am-bg));\n  --am-line:color-mix(in srgb,var(--am-fg) 14%,var(--am-bg));\n  --am-tint:color-mix(in srgb,var(--am-fg) 3.5%,var(--am-bg));\n  --am-mild:color-mix(in srgb,var(--am-accent) 9%,var(--am-bg));\n  box-sizing:border-box; width:100%; height:100%; display:flex; flex-direction:column; min-width:0; min-height:0;\n  overflow:auto; overscroll-behavior:contain; container-type:inline-size;\n  color:var(--am-fg); background:var(--am-bg); font:14px/1.62 \"Segoe UI\",\"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;\n}\n.am-room * { box-sizing:border-box; min-width:0; }\n.am-room h2,.am-room h3,.am-room h4,.am-room p,.am-room ul,.am-room ol { margin:0; }\n.am-room p,.am-room li,.am-room td,.am-room summary { overflow-wrap:anywhere; }\n.am-room h2 {font-size:17px;line-height:1.3;font-weight:700}\n.am-room h3 {font-size:16px;line-height:1.4;font-weight:650}\n.am-room h4 {font-size:13px;font-weight:650}\n.am-room .am-muted {color:var(--am-muted);font-size:12px}\n.am-room .am-top {padding:14px 16px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap}\n.am-room .am-top-title,.am-room .am-row {display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}\n.am-room .am-mark {width:24px;height:24px;display:grid;place-items:center;background:var(--am-mild);border:1px solid var(--am-line);color:var(--am-fg);border-radius:7px}\n.am-room .am-chip {display:inline-flex;gap:5px;align-items:center;min-height:21px;padding:1px 6px;border:1px solid var(--am-line);border-radius:99px;font-size:11px;white-space:normal;font-weight:600}\n.am-room .am-dot {width:6px;height:6px;flex:none;border-radius:100%;background:currentColor}\n.am-room .am-live {background:var(--am-mild)}\n.am-room .am-live .am-dot {background:var(--am-accent)}\n.am-room .am-topic {padding:0 16px 12px;font-size:18px;line-height:1.45;font-weight:650;overflow-wrap:anywhere;white-space:pre-wrap}\n.am-room .am-strip {position:sticky;top:0;z-index:3;padding:4px 12px 6px;background:var(--am-bg);border-bottom:1px solid var(--am-line)}\n.am-room .am-tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:3px;border-radius:9px;background:var(--am-tint);border:1px solid var(--am-line)}\n.am-room button:not(:disabled),.am-room summary {cursor:pointer}\n.am-room button:disabled,.am-room input:disabled {opacity:.52}\n.am-room button,.am-room input,.am-room textarea {font:inherit;color:inherit}\n.am-room button:focus-visible,.am-room input:focus-visible,.am-room textarea:focus-visible,.am-room summary:focus-visible,.am-room [tabindex]:focus-visible {outline:2px solid var(--am-accent);outline-offset:2px}\n.am-room .am-tab,.am-room .am-button,.am-room .am-link {border:1px solid transparent;border-radius:6px;background:transparent;padding:4px 7px;min-height:27px}\n.am-room .am-tab {line-height:1.2;color:var(--am-muted);font-size:12px;font-weight:600}\n.am-room .am-tab[aria-selected=true] {color:var(--am-fg);background:var(--am-bg);border-color:var(--am-line)}\n.am-room .am-button {border-color:var(--am-line);text-align:left;font-size:13px;display:inline-flex;gap:6px;align-items:center;justify-content:center;min-height:32px;padding-inline:10px;border-radius:8px}\n.am-room .am-button[data-tone=primary] {background:var(--am-solid);color:var(--am-on-solid);border-color:var(--am-solid);font-weight:650}\n.am-room .am-link {border:0;padding-inline:3px;text-decoration:none;color:var(--am-accent);font-size:12px;text-align:left;font-weight:600}\n.am-room .am-link[data-back=true] {display:block;max-width:100%;padding:4px 7px;text-decoration:none;text-align:left;border-inline-start:2px solid var(--am-line);border-radius:0 5px 5px 0;background:var(--am-tint);margin:6px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.am-room .am-link[data-back=true]:hover {text-decoration:underline}\n@media(hover:hover) {\n  .am-room button:not(:disabled):not([data-tone=primary]):hover,.am-room summary:hover {background:var(--dsw-alias-interactive-bg-hover,var(--am-mild))}\n}\n.am-room .am-body {padding:14px 16px 12px;display:grid;align-content:start;gap:10px}\n.am-room .am-card {display:grid;gap:9px;padding:12px 14px;border:1px solid var(--am-line);border-radius:12px;background:var(--am-bg)}\n.am-room .am-controls {margin:0 16px 10px;display:grid;gap:10px}\n.am-room .am-controls-title {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}\n.am-room .am-clock {font-size:20px;line-height:1.1;letter-spacing:.025em;font-weight:650;font-variant-numeric:tabular-nums}\n.am-room .am-floor {display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 7px;border-radius:6px;background:var(--am-mild);font-weight:600;overflow-wrap:anywhere}\n.am-room .am-live-quiet {display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--am-accent);flex:none}\n.am-room .am-queue {display:flex;flex-wrap:wrap;gap:4px 7px;align-items:center}\n.am-room .am-error {border-inline-start:3px solid currentColor;padding:4px 8px;margin:4px 12px;font-size:12px}\n.am-room .am-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,108px),1fr));gap:8px}\n.am-room .am-field {display:grid;gap:3px;align-content:start}\n.am-room .am-field input,.am-room .am-field textarea {width:100%;padding:9px 10px;border:1px solid var(--am-line);border-radius:9px;background:var(--am-bg)}\n.am-room .am-field textarea {resize:vertical;min-height:56px}\n.am-room .am-check {display:flex;gap:5px;align-items:flex-start}\n.am-room .am-text {white-space:pre-wrap;overflow-wrap:anywhere}\n.am-room .am-stream {list-style:none;padding:0;display:grid;gap:7px}\n.am-room .am-post {border:1px solid var(--am-line);border-radius:13px;padding:13px 14px;scroll-margin-block:64px 12px}\n.am-room .am-post[data-highlight=true] {border-color:var(--am-accent);background:var(--am-mild)}\n.am-room .am-post-head {display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;align-items:baseline;margin-bottom:4px}\n.am-room .am-post-by {font-weight:650;overflow-wrap:anywhere}\n.am-room .am-id {font:600 11px ui-monospace,monospace;color:var(--am-muted)}\n.am-room .am-time {font-variant-numeric:tabular-nums;white-space:nowrap}\n.am-room .am-discussion-list {list-style:none;padding:0;display:grid;gap:5px}\n.am-room .am-discussion-list li+li {border-top:1px solid var(--am-line);padding-top:4px}\n.am-room .am-comment-area {display:grid;gap:7px;border-inline-start:2px solid var(--am-line);padding:2px 0 2px 8px}\n.am-room .am-comment-area form {display:grid;gap:4px}\n.am-room .am-table {width:100%;table-layout:fixed;border-collapse:collapse;background:var(--am-bg)}\n.am-room .am-table th,.am-room .am-table td {text-align:left;padding:6px 5px;vertical-align:top;border-bottom:1px solid var(--am-line)}\n.am-room .am-table th:last-child {width:72px}\n.am-room .am-table tr:last-child td {border-bottom:0}\n.am-room .am-sources {display:flex;flex-wrap:wrap;gap:0 5px;align-items:center}\n.am-room .am-stage {display:flex;gap:8px;align-items:baseline}\n.am-room .am-stage-index {font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--am-muted)}\n.am-room .am-outcomes {display:grid;gap:8px}\n.am-room .am-outcomes section {display:grid;gap:3px}\n.am-room .am-outcomes ul {list-style:none;padding:0;display:grid;gap:5px}\n.am-room .am-details summary {overflow-wrap:anywhere;font-weight:600;min-height:25px}\n.am-room .am-details[open] summary {margin-bottom:4px}\n.am-room .am-log {list-style:none;padding:0;display:grid;gap:4px}\n.am-room .am-log li {display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}\n.am-room .am-sr {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}\n@container (max-width:280px) {.am-room .am-body,.am-room .am-strip,.am-room .am-top,.am-room .am-topic{padding-inline:8px}.am-room .am-controls{margin-inline:8px}}\n.am-room>*,.am-room svg{flex-shrink:0}\n.am-room svg{vertical-align:middle}\n.am-room .am-compose{width:100%;max-width:690px;justify-self:center;display:grid;gap:18px;padding:8px 3px}\n.am-room .am-intro{padding:10px 0 3px;position:relative;isolation:isolate}\n.am-room .am-intro:before{content:\"\";position:absolute;inset:0 0 0 auto;width:44%;background:radial-gradient(circle,var(--am-accent) 1px,transparent 1.5px) 0 0/11px 11px;opacity:.23;mask-image:linear-gradient(90deg,transparent,black);z-index:-1}\n.am-room .am-intro h2{font-size:23px;letter-spacing:-.03em}\n.am-room .am-intro p{margin-top:8px;font-size:14px}\n.am-room .am-intro .am-mark{width:36px;height:36px;border-radius:11px;color:var(--am-accent);border:0}\n.am-room .am-modes{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}\n.am-room .am-modes button{display:flex;align-items:center;justify-content:center;gap:8px;flex-direction:column;font-size:13px;font-weight:600;color:var(--am-muted);border:1px solid var(--am-line);background:var(--am-bg);border-radius:12px;min-height:80px}\n.am-room .am-modes button[aria-pressed=true]{color:var(--am-accent);background:var(--am-mild);border-color:var(--am-accent);box-shadow:inset 0 0 0 .5px var(--am-accent)}\n.am-room .am-purpose{display:flex;align-items:center;gap:7px;margin-top:-9px;color:var(--am-accent);font-size:13px}\n.am-room .am-agenda{gap:8px}\n.am-room .am-agenda textarea{padding:13px 14px;line-height:1.75;border-radius:12px;min-height:116px;font-size:15px}\n.am-room .am-agenda textarea:focus{outline:0;border-color:var(--am-accent);box-shadow:0 0 0 3px var(--am-mild)}\n.am-room .am-agenda textarea::placeholder{color:var(--am-muted)}\n.am-room .am-plan,.am-room .am-livepanel{padding:14px;background:var(--am-tint);border-radius:13px;display:grid;gap:12px}\n.am-room .am-plan .am-row svg:nth-of-type(2){margin-left:10px}\n.am-room .am-plan svg,.am-room .am-top-title,.am-room .am-chip.am-live,.am-room .am-person svg{color:var(--am-accent)}\n.am-room .am-plan details{border-top:1px solid var(--am-line);padding-top:10px}\n.am-room .am-plan summary,.am-room .am-controls summary{font-size:13px;color:var(--am-muted);font-weight:500;min-height:20px}\n.am-room .am-steps{list-style:none;display:flex;gap:7px;padding:5px 0;font-size:13px;font-weight:600;color:var(--am-muted)}\n.am-room .am-steps li{display:flex;align-items:center;gap:5px;flex:auto}\n.am-room .am-steps li:last-child{flex:none}\n.am-room .am-steps li:not(:last-child):after{content:\"\";height:1px;flex:auto;background:var(--am-line);margin-left:3px}\n.am-room .am-steps span,.am-room .am-num,.am-room .am-avatar{display:inline-grid;place-items:center;width:23px;height:23px;border-radius:50%;color:var(--am-accent);background:var(--am-mild);font-size:12px;font-weight:650;flex:none}\n.am-room .am-steps [data-state=live],.am-room .am-steps [data-state=done]{color:var(--am-accent)}\n.am-room .am-steps [data-state=live] span{box-shadow:0 0 0 3px var(--am-mild);color:var(--am-on-solid);background:var(--am-solid)}\n.am-room .am-start{font-size:15px;min-height:46px;border-radius:12px;gap:12px}\n.am-room .am-button[data-tone=primary]:hover:not(:disabled){filter:brightness(1.1)}\n.am-room .am-foot{text-align:center;margin-top:-8px}\n.am-room .am-clock[data-warn=true]{color:light-dark(#b8540d,#ffd395)}\n.am-room .am-person{display:inline-flex;align-items:center;gap:5px;font-size:13px}\n.am-room .am-avatar[data-index=\"1\"]{color:light-dark(#7551a3,#d8b6fc);background:light-dark(#f1eafa,#4e395f)}\n.am-room .am-avatar[data-index=\"2\"]{color:light-dark(#a24912,#ffbc87);background:light-dark(#fff0df,#553823)}\n.am-room .am-avatar[data-index=\"3\"]{color:light-dark(#2b5995,#abcaff);background:light-dark(#e3eeff,#1a3965)}\n.am-room .am-strip{padding-inline:16px;border:0}\n.am-room .am-tabs{border:0;padding:4px}\n.am-room .am-tab{font-size:13px;min-height:32px}\n.am-room .am-tab[aria-selected=true]{color:var(--am-accent);box-shadow:0 1px 3px #0000000a}\n.am-room .am-search input,.am-room .am-search select{background:var(--am-bg);color:var(--am-fg);border:1px solid var(--am-line);padding:7px 9px;border-radius:8px;font:inherit;font-size:13px}\n.am-room .am-search input{flex:1;min-width:84px}\n.am-room .am-post-head{align-items:center;margin-bottom:7px}\n.am-room .am-post>.am-text,.am-room .am-action .am-text{line-height:1.75}\n.am-room .am-answer{padding:16px;display:grid;gap:7px;border-radius:14px;background:var(--am-mild);border:1px solid color-mix(in srgb,var(--am-accent) 25%,transparent)}\n.am-room .am-answer h4,.am-room .am-accept{color:var(--am-accent);display:flex;align-items:center;gap:6px}\n.am-room .am-answer .am-text{font-size:16px;line-height:1.75;font-weight:550}\n.am-room .am-outcomes{gap:10px}\n.am-room .am-action{display:flex;align-items:start;gap:11px;border-bottom:1px solid var(--am-line);padding:5px 1px 10px}\n.am-room .am-action h4{font-size:14px}\n.am-room .am-accept{font-size:13px;margin:4px 0}\n.am-room .am-task{background:var(--am-tint);padding:8px 10px;border-radius:8px;font-size:13px;margin-top:8px;overflow-wrap:anywhere}\n.am-room .am-task b{color:var(--am-accent);margin-right:10px}\n.am-room .am-thread-step{border-inline-start:2px solid var(--am-line);padding-inline-start:12px}\n.am-room .am-thread-step b{font-size:13px;color:var(--am-muted)}\n.am-room .am-thread-step:nth-child(3){border-color:light-dark(#d39552,#e5b882)}\n.am-room .am-thread-step:nth-child(4){border-color:var(--am-accent)}\n.am-room .am-sources{margin-top:5px}\n.am-room .am-sources button{background:var(--am-tint);border:1px solid var(--am-line);min-height:22px;line-height:1.1;padding:3px 6px;font-variant-numeric:tabular-nums}\n.am-room .am-round-scroll{background:radial-gradient(circle,var(--am-line) .8px,transparent 1px) 0 0/12px 12px}\n.am-room .am-round-seat{min-height:42px;border-color:var(--am-line);box-shadow:0 2px 4px #0000000d}\n.am-room .am-round-pool{color:var(--am-accent);border-color:var(--am-accent);min-height:47px}\n@container (max-width:390px){\n  .am-room .am-modes{grid-template-columns:repeat(2,1fr)}\n  .am-room .am-modes button{flex-direction:row;min-height:45px}\n  .am-room .am-compose{gap:15px;padding-inline:0}\n  .am-room .am-steps{font-size:12px;gap:4px}\n  .am-room .am-steps li{gap:3px}\n  .am-room .am-steps span{width:19px;height:19px}\n  .am-room .am-top,.am-room .am-strip,.am-room .am-topic,.am-room .am-body{padding-inline:10px}\n  .am-room .am-controls{margin-inline:10px}\n  .am-room .am-tab{padding-inline:1px;font-size:12px}\n}\n@container (max-width:300px){.am-room .am-steps li{flex-direction:column}.am-room .am-steps{justify-content:space-between}.am-room .am-steps li:not(:last-child):after{display:none}}\n.am-room .am-pace{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;background:var(--am-bg);padding:4px;border-radius:10px}\n.am-room .am-pace button{border:1px solid transparent;border-radius:7px;background:transparent;padding:5px;font-size:13px}\n.am-room .am-pace button[aria-pressed=true]{background:var(--am-mild);color:var(--am-accent);font-weight:650}\n.am-room .am-settings{display:grid;gap:8px;padding-block:6px;overflow-wrap:anywhere}\n.am-room .am-pick{display:grid;grid-template-columns:5em minmax(0,1fr);gap:6px;align-items:center;font-size:13px}\n.am-room .am-pick select{background:var(--am-bg);color:var(--am-fg);font:inherit;border:1px solid var(--am-line);border-radius:8px;padding:7px}\n.am-room .am-links{display:grid;gap:6px;overflow-wrap:anywhere;max-height:180px;overflow:auto}\n.am-room .am-links a{font-size:12px;color:var(--am-accent)}\n@container (min-width:920px){\n  .am-room>.am-top,.am-room>.am-body,.am-room>.am-topic,.am-room>.am-strip,.am-room>.am-controls{width:900px;margin-inline:auto}\n  .am-room>.am-controls{padding-inline:16px}\n  .am-room .am-round-seat-list{grid-template-columns:repeat(auto-fit,minmax(155px,1fr))}\n}\n";
 const h = React.createElement;
 const PHASE = { starting:'启动中', running:'讨论中', summary:'阶段一总结中', ended:'讨论已结束', aborted:'已叫停', failed:'启动失败' };
 const DISCUSSION = {
   opening:'首轮发言阶段', rotating:'正在分配下一轮', waiting:'等待实际发言',
-  budget:'已达讨论上限', quiet:'一轮没有新发言', insufficient:'可用席位不足', stopped:'讨论已停止',
+  insufficient:'可用席位不足', stopped:'讨论已停止',
 };
 const SYNTHESIS = {
   'not-ready':['等待阶段一','讨论证据尚未就绪。'],
@@ -212,9 +246,10 @@ const icon=(name,size=17)=>h('svg',{'aria-hidden':true,width:size,height:size,vi
   h('path',{d:paths[name]}));
 function Steps({room}){
   const isLive=['starting','running'].includes(room?.status);
-  const step=room?.discussion.round??0;
-  return h('ol',{className:'am-steps','aria-label':'讨论流程'},...['提案','互评','修订','成果'].map((title,i)=>{
-    const done=i===3?room?.synthesis.status==='done':room?.posts.some(p=>p.round===i+1)&&(step>i+1||!isLive);
+  const category={proposal:1,explore:1,review:2,combine:2,revision:3};
+  const step=category[room?.discussion.stage]??0;
+  return h('ol',{className:'am-steps','aria-label':'讨论流程'},...['发散','互评','收束','成果'].map((title,i)=>{
+    const done=i===3?room?.synthesis.status==='done':room?.posts.some(p=>category[p.stage]===i+1)&&(step>i+1||!isLive);
     const live=isLive?step===i+1:room?.synthesis.status==='queued'&&i===3;
     return h('li',{key:title,'data-state':done?'done':live?'live':'next','aria-current':live?'step':undefined},
       h('span',null,done?icon('done',13):i+1),title);
@@ -310,6 +345,9 @@ function Roundtable({ room, floor, stale, uid, visit, author, send, disabled }) 
   const detail=React.useRef(null);
   const top=React.useRef(null);
   const moveFocus=React.useRef(false);
+  React.useEffect(()=>{
+    top.current?.scrollIntoView({block:'start',behavior:'instant'});
+  },[]);
   const points=roundtableSeats(members);
   const dense=members.length>5;
   const queued=new Map(stale?[]:(room.queue??[]).map((q,i)=>[q.by,i+1]));
@@ -330,6 +368,7 @@ function Roundtable({ room, floor, stale, uid, visit, author, send, disabled }) 
   if (edge && !drawn.includes(edge)) drawn[drawn.length===drawCount?drawCount-1:drawn.length]=edge;
   const status = w=>stale?['unknown','未核对']:['已离开','启动失败'].includes(w.status)?['rest',w.status]
     :floor?.by===w.id?['floor','持麦']
+    :room.discussion?.mode==='guided'&&room.status==='running'?(w.waiting?['rest','已交 '+w.posted]:['floor',stages[w.stage]??'准备中'])
     :queued.has(w.id)?['queue','候场 '+queued.get(w.id)]
     :['rest',['ended','aborted','failed'].includes(room.status)?'会议已结束':w.status||'未就绪'];
   const memberName=w=>room.format?author(w.id):w.name||author(w.id);
@@ -362,7 +401,8 @@ function Roundtable({ room, floor, stale, uid, visit, author, send, disabled }) 
       h('div',null,h('h3',{tabIndex:-1,ref:top},'会议圆桌'),
         paragraph(members.length+' 位参会者 · '+posts.length+' 条已提交发言','am-muted')),
       members.length>0 && h('div',{className:'am-row','aria-label':'圆桌缩放'},
-        button('缩小',()=>setZoom(z=>Math.max(100,z-25)),zoom<=100),
+        button('缩小',()=>setZoom(z=>Math.max(75,z-25)),zoom<=75),
+        button(zoom===100?'适应窗口':zoom+'% · 复位',()=>setZoom(100),zoom===100),
         button('放大',()=>setZoom(z=>Math.min(175,z+25)),zoom>=175))),
     stale && paragraph('当前连接中断；席位状态未核对，发言依据上次记录。','am-muted'),
     !members.length ? paragraph('暂无参会者，会议开始后将自动布置席位。','am-muted') :
@@ -549,12 +589,13 @@ function EvidenceViews({ room, send, disabled, floor, stale }) {
           h('div',{ className:'am-post-head' },
             h('div',{ className:'am-row' }, h('span',{className:'am-avatar','data-index':room.workers.findIndex(w=>w.id===p.by)%4},author(p.by).slice(0,1)),
               by(p.by), h('span',{className:'am-id'},'#'+p.n),
-              p.stage&&h('span',{className:'am-muted'},stages[p.stage])),
+              p.stage&&h('span',{className:'am-muted'},'第 '+p.round+' 轮 · '+stages[p.stage])),
             timestamp(p.at, room.startedAt)),
           target && link(target.n,'回复 #'+target.n+' '+author(target.by)+'：'+excerpt(target.text,48),
             { 'data-back':true,'aria-label':'定位被回复的发言 #'+target.n+' '+author(target.by) }),
           p.replyTo != null && !target && paragraph('未找到被回复的发言。','am-muted'),
           paragraph(p.text),h(Task,{p}),
+          p.sourceIds?.length>0&&h(Links,{sources:room.research.sources.filter(s=>p.sourceIds.includes(s.id))}),
           h('button', {
             type:'button', className:'am-link', 'aria-expanded':isOpen, 'aria-controls':uid+'-thread-'+p.n,
             onClick:()=>setThread(isOpen?null:p.n),
@@ -589,11 +630,12 @@ function EvidenceViews({ room, send, disabled, floor, stale }) {
         h('div',{className:'am-row'},h('b',null,title),link(p.n)),paragraph(p.text),h(Task,{p}));
       return h(React.Fragment,null,h('h3',null,'提案如何演变'),
         !threads.length&&paragraph('收到提案后，可在这里对照原始想法与后续修订。','am-muted'),
-        ...threads.map(({proposal,reviews,revision})=>
+        ...threads.map(({proposal,branch})=>
           h('section',{className:'am-card am-thread',key:proposal.n},
-            h('h3',null,author(proposal.by)),step('初始提案',proposal),
-            ...reviews.map(p=>step(author(p.by)+'的质疑',p)),
-            revision?step('提案人修订',revision):paragraph('尚无直接引用这组互评的修订。','am-muted'))));
+            h('h3',null,author(proposal.by)+' · '+(1+branch.length)+' 条'),step(stages[proposal.stage],proposal),
+            branch.length>3&&h('details',{className:'am-details'},h('summary',null,'展开中间 '+(branch.length-3)+' 条演变'),
+              ...branch.slice(0,-3).map(p=>step(stages[p.stage]+' · '+author(p.by),p))),
+            ...branch.slice(-3).map(p=>step(stages[p.stage]+' · '+author(p.by),p)))));
     }
     return h(React.Fragment,null,
       h('div', { className:'am-controls-title' }, h('h3', null, '想法一览'), h('span',{className:'am-muted'},ideaRows.length+' 条原始记录')),
@@ -658,6 +700,50 @@ function EvidenceViews({ room, send, disabled, floor, stale }) {
   }
   return h('div',{ref:frame},topTabs(),tabPanel('discussion',discussion),tabPanel('roundtable',()=>h(Roundtable,{room,floor,stale,uid,visit,author,send,disabled})),tabPanel('ideas',ideas),tabPanel('outcome',outcomes));
 }
+const routeKey=route=>route?JSON.stringify([route.provider,route.model]):'';
+function TeamSettings({count,team,setTeam,catalog,refresh}){
+  const models=catalog.models;
+  const keys=Array.from({length:Math.min(10,Math.max(0,count))},(_,i)=>i);
+  const pick=(key,label)=>{
+    const current=routeKey(team[key]);
+    return h('label',{className:'am-pick',key},h('span',null,label),
+      h('select',{'aria-label':label,value:current,onChange:e=>{
+        const route=models.find(m=>routeKey(m)===e.target.value);
+        setTeam({...team,[key]:route?{provider:route.provider,model:route.model}:null});
+      }},
+        h('option',{value:''},'跟随主会话'+(catalog.current?' · '+catalog.current.model:'')),
+        current&&!models.some(m=>routeKey(m)===current)&&h('option',{value:current},team[key].model+' · 待核对'),
+        ...models.map(m=>h('option',{value:routeKey(m),key:routeKey(m)},m.providerName+' / '+m.model))));
+  };
+  const custom=keys.filter(k=>team[k]).length;
+  return h('details',{className:'am-details am-team',onToggle:e=>{if(e.target.open&&!models.length&&!catalog.busy)refresh();}},
+    h('summary',null,'组队选模型 · '+(custom||team.chair?custom+' 席指定'+(team.chair?'，指定综合模型':''):'跟随主会话')),
+    h('div',{className:'am-settings'},
+      ...keys.map(i=>pick(i,'席位 '+(i+1))),pick('chair','会后综合'),
+      catalog.error&&paragraph(catalog.error,'am-muted'),
+      !!catalog.unavailable&&paragraph(catalog.unavailable+' 个供应商目录暂未返回。','am-muted'),
+      h('div',{className:'am-row'},button(catalog.busy?'正在读取…':'刷新目录',refresh,catalog.busy),
+        button('全部跟随',()=>setTeam({}),!custom&&!team.chair))));
+}
+const usageLabel=u=>!u?.reported?'未回报用量':u.total.toLocaleString('zh-CN')+' tokens'+(u.reported<u.responses?' · 部分回报':'');
+function Meter({room}){
+  const {usage,research}=room;
+  if(!usage)return null;
+  const row=(label,route,u)=>h('li',{key:label},
+    h('strong',null,label),h('span',{className:'am-muted'},route?route.provider+' / '+route.model:'主会话'),
+    h('span',null,usageLabel(u)));
+  return h('details',{className:'am-details'},
+    h('summary',null,'模型与用量 · '+usageLabel(usage)+(room.web?' · 联网 '+research.requests+' 次':'')),
+    h('div',{className:'am-settings'},
+      h('ul',{className:'am-log'},...room.workers.map((w,i)=>row((i+1)+' '+w.role,w.route,w.usage)),row('会后综合',room.chair,room.chairUsage)),
+      paragraph('回报 '+usage.reported+'/'+usage.responses+' · 输入 '+usage.input+' · 输出 '+usage.output+' · 缓存读 / 写 '+usage.cacheRead+' / '+usage.cacheWrite+'。总数采用 DSH 回报，缓存不重复累加。未回报及搜索费用另计。','am-muted'),
+      room.web&&paragraph('搜索复用 '+research.hits+' 次 · 失败 '+research.failures+' 次 · '+research.sources.length+' 个来源','am-muted'),
+      room.web&&h(Links,{sources:research.sources})));
+}
+function Links({sources}){
+  return h('div',{className:'am-links'},...sources.map(s=>h('a',{key:s.id,href:s.url,rel:'noopener noreferrer',target:'_blank',title:s.snippet},
+    s.id+' · '+s.title)));
+}
 function apply(ctx) {
   // The namespace only exists after $mount. Request explicit Cordis access
   // in a nested fiber instead of adding a startup-time circular injection.
@@ -680,6 +766,20 @@ function apply(ctx) {
     const [seconds, setSeconds] = React.useState(300);
     const [warning, setWarning] = React.useState(30);
     const [replace, setReplace] = React.useState(false);
+    const [team,setTeam]=React.useState({});
+    const [web,setWeb]=React.useState(false);
+    const [tempo,setTempo]=React.useState('steady');
+    const [catalog,setCatalog]=React.useState({models:[]});
+    const refresh=async()=>{
+      setCatalog(prev=>({...prev,busy:true}));
+      try{
+        const {api,error}=await remoteReady;
+        if(error)throw error;
+        const res=await api.catalog(sessionId);
+        if(!res.ok)throw Error(res.error.message);
+        setCatalog(res.value);
+      }catch(e){setCatalog({models:[],error:textError(e)});}
+    };
     const [continuous, setContinuous] = React.useState(true);
     const [adjustSeconds, setAdjustSeconds] = React.useState(300);
     const [adjustWarning, setAdjustWarning] = React.useState(30);
@@ -743,7 +843,8 @@ function apply(ctx) {
     const guided=roundInfo?.mode==='guided';
     const startForm = () => h('form',{
       className:'am-compose', onSubmit:e=>{
-        e.preventDefault(); void send({action:'start',format,topic,count,seconds,warning,replace,continuous}); },
+        e.preventDefault(); void send({action:'start',format,topic,count,seconds,warning,replace,continuous,tempo,web,
+          team:Array.from({length:count},(_,i)=>team[i]??null),chair:team.chair??null}); },
     },
       h('div',{className:'am-intro'},
         h('div',{className:'am-row'},h('span',{className:'am-mark'},icon('meeting',23)),h('h2',null,'发起讨论')),
@@ -761,22 +862,28 @@ function apply(ctx) {
           }},onChange:e=>setTopic(e.target.value)})),
       h('div',{className:'am-plan'},
         h('div',{className:'am-controls-title'},
-          h('div',{className:'am-row'},icon('people'),h('strong',null,count+' 位 Agent'),icon('time'),h('span',null,'最多 '+(seconds%60===0?seconds/60+' 分钟':seconds+' 秒'))),
-          h('span',{className:'am-muted'},format==='classic'?'主持人控场':'完成即收束')),
+          h('div',{className:'am-row'},icon('people'),h('strong',null,count+' 位 Agent'),icon('time'),h('span',null,(seconds%60===0?seconds/60+' 分钟':seconds+' 秒'))),
+          h('span',{className:'am-muted'},format==='classic'&&!continuous?'手动控场':'到时收束')),
         format!=='classic'&&h(Steps,{}),
         h('details',{className:'am-details'},
           h('summary',null,'调整人数与计时'),
           h('div',{className:'am-fields'},number('Agent 人数',count,setCount,2,10),number('时长（秒）',seconds,v=>{setSeconds(v);if(v>=30&&warning>=v)setWarning(0);},30,3600),
-            number('提前提醒（秒）',warning,setWarning,0,Math.max(0,Number(seconds)-1))))),
+            number('提前提醒（秒）',warning,setWarning,0,Math.max(0,Number(seconds)-1)))),
+        (format!=='classic'||continuous)&&h('div',{className:'am-pace'},
+          ...Object.entries(tempos).map(([k,v])=>h('button',{type:'button',key:k,'aria-pressed':tempo===k,onClick:()=>setTempo(k)},v.label))),
+        (format!=='classic'||continuous)&&paragraph('目标约每 '+(format==='classic'?tempos[tempo].seconds:Math.min(tempos[tempo].seconds,Math.floor(seconds/5)))+' 秒轮转一遍，按响应速度调整。轮转越密集，用量越高。','am-muted'),
+        h(TeamSettings,{count,team,setTeam,catalog,refresh}),
+        h('label',{className:'am-check'},h('input',{type:'checkbox',checked:web,onChange:e=>setWeb(e.target.checked)}),'允许各席用 DSH 联网查证'),
+        web&&paragraph('检索词会发送给 DSH 配置的搜索服务，可能产生额外费用。请勿输入敏感议题。','am-muted')),
       format==='classic'&&h('label',{className:'am-check'},h('input',{type:'checkbox',checked:continuous,
-        onChange:e=>setContinuous(e.target.checked)}),'自动续轮，有新观点时继续发言'),
+        onChange:e=>setContinuous(e.target.checked)}),'自动轮换发言，持续到计时结束'),
       synthPending && paragraph('上一场仍在综合，请稍候。','am-muted'),
       room && h('label',{className:'am-check'},h('input',{type:'checkbox',checked:replace,disabled:synthPending,onChange:e=>setReplace(e.target.checked)}),
         '允许覆盖上一场记录，重要内容已导出'),
       h('button',{type:'submit',className:'am-button am-start','data-tone':'primary',
         disabled:disabled || synthPending || !topic.trim() || Boolean(room && !replace)},
         pending?'正在开始…':'开始会议',icon('go',18)),
-      paragraph('使用 DSH 当前模型，按供应商计费。只共享议题和本场材料。','am-muted am-foot'));
+      paragraph('按各席所用模型计费。可随时结束并整理。','am-muted am-foot'));
     return h('section',{ 'aria-label':'Agent 会议',className:'am-room' },
       h('style',null,STYLE),
       room&&h('header',{className:'am-top'},
@@ -797,17 +904,18 @@ function apply(ctx) {
         guided&&ticking&&!pollError&&h('div',{className:'am-livepanel'},
           h('div',{className:'am-controls-title',role:'status'},
             h('strong',null,stages[roundInfo.stage]+' · '+roundInfo.submitted+'/'+roundInfo.expected),
-            h('span',{className:'am-muted'},'本轮剩余 '+Math.max(0,Math.ceil((roundInfo.stageUntil-current.serverNow-Math.max(0,now-current.received))/1000))+' 秒')),
+            h('span',{className:'am-muted'},'第 '+roundInfo.round+' 轮 · '+(roundInfo.stage==='revision'?'整理行动':Math.max(0,Math.ceil((roundInfo.closeAt-room.deadline)/1000+left))+' 秒后收束'))),
           h('div',{className:'am-row'},...room.workers.map((w,i)=>h('span',{key:w.id,className:'am-person'},
             h('span',{className:'am-avatar','data-index':i%4},w.role[0]),w.role,
-            w.retired?'超时':w.status==='已离开'?'离开':w.completed===roundInfo.round?
-              room.posts.some(p=>p.by===w.id&&p.round===roundInfo.round)?icon('done',14):'让过':'…')))),
+            w.status==='已离开'?'离开':w.round!==roundInfo.round?(w.waiting?'待轮转':'思考中'):w.completed===w.round?
+              room.posts.some(p=>p.by===w.id&&p.round===w.round)?icon('done',14):'让过':'…')))),
         !guided&&ticking&&!pollError&&h('div',{className:'am-livepanel'},
-          h('div',{className:'am-row'},chip(roundInfo.mode==='continuous'?'第 '+roundInfo.round+' / '+roundInfo.maxRounds+' 轮':'手动延续'),
+          h('div',{className:'am-row'},chip(roundInfo.mode==='continuous'?'第 '+roundInfo.round+' 轮':'手动延续'),
             floor?'持麦 · '+author(floor.by):DISCUSSION[roundInfo.status]),
           !!room.queue.length&&paragraph('候场 · '+room.queue.map(q=>author(q.by)).join('、'),'am-muted'),
           h('details',{className:'am-details'},h('summary',null,'轮次与停止条件'),
-            paragraph(roundInfo.reason||'每席最多 '+roundInfo.maxPerAgent+' 条，整场最多 '+roundInfo.maxPosts+' 条。','am-muted'))),
+            paragraph(roundInfo.reason||(roundInfo.mode==='continuous'?'按时间轮换，让麦后仍会收到下一轮邀请。':'手动控场，每席最多 3 条。'),'am-muted'))),
+        h(Meter,{room}),
         active&&h('div',{className:'am-row'},
           ticking&&button('结束并整理',()=>void send({action:'finish'}),disabled,'primary'),
           !guided&&room.status==='running'&&button('继续讨论',()=>void send({action:'continue'}),disabled||room.hostPrompts.length>=8),

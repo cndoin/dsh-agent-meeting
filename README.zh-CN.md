@@ -6,7 +6,7 @@
 
 [English](README.md) · 简体中文 · [日本語](README.ja.md)
 
-v0.5.0 · 适配 DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
+v0.6.0 · 适配 DeepSeek Harness Desktop 0.3.0-rc.5 · MIT
 
 </div>
 
@@ -15,11 +15,11 @@ v0.5.0 · 适配 DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
 ## 安装和第一次开会
 
 1. 在 DSH 的 **插件 → 添加插件** 中粘贴下方固定版链接，安装并启用。升级前先导出重要会议。如仍显示旧版，可移除旧版再添加新版。完全退出并重开 DSH 让新模块生效。
-2. 在主会话输入 `/meeting-panel`。选择形式，填写议题，点 **开始会议**，也可按 Ctrl + Enter。只打开面板不会调用模型。
+2. 主对话是主要入口。输入 `/meeting brainstorm 议题`、`/meeting decide 议题` 或 `/meeting review 议题` 直接开会。侧栏只负责观察实时态势，必要时再打开主持控制。
 3. 建议先用默认的 3 席、5 分钟。议题写明希望解决什么、资源上限和验收标准。插件不自动读取主聊天，请把关键资料直接写进议题。
 
 ```text
-https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.5.0/dist/dsh-agent-meeting-0.5.0.tgz
+https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.6.0/dist/dsh-agent-meeting-0.6.0.tgz
 ```
 
 命令行安装可在桌面端退出后使用内置 CLI，运行 `dsh plugin --profile desktop add <安装包链接>`，再用 `dsh plugin --profile desktop list` 核对。卸载用 `dsh plugin --profile desktop remove dsh-agent-meeting`。Windows 的内置 CLI 位于安装目录 `resources\runtime\cli\bin\dsh.cmd`。
@@ -63,6 +63,6 @@ https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.5.0/dist/dsh-agent
 
 非官方社区插件，运行在 DSH 原生右栏，无额外服务和 API Key。讨论和综合按各席供应商计费。每席默认六个会议工具，开启检索后增加一个。无文件、命令或再委派工具。截图使用隔离环境中的测试模型。会议不跨宿主重启恢复。
 
-[17 个开源项目的对照与取舍](docs/design.md) · [宿主验收与限制](VERIFICATION.md) · [圆桌实拍](docs/media/v05-table.png) · [窄栏实拍](docs/media/v05-small.png)
+[17 个开源项目的对照与取舍](docs/design.md) · [宿主验收与限制](VERIFICATION.md) · [圆桌实时态势](docs/media/v05-table.png) · [窄栏实拍](docs/media/v05-small.png)
 
 截图来自 Windows 上隔离的 DSH Web 配置，内容由脚本化测试模型提供。在 Node.js 22 及以上运行 `npm run build`、`npm test`、`npm pack`。编辑 `src/panel-body.js`、`src/panel.css` 和 `src/wire.js` 后重新构建生成的 `client.js`。

@@ -529,6 +529,31 @@ function Links({sources}){
   return h('div',{className:'am-links'},...sources.map(s=>h('a',{key:s.id,href:s.url,rel:'noopener noreferrer',target:'_blank',title:s.snippet},
     s.id+' · '+s.title)));
 }
+function LiveHUD({room,left,roundInfo,author,ticking,warningActive,pollError}){
+  const workers=room.workers??[];
+  const pct=ticking?Math.max(0,Math.min(100,Math.round((1-left/Math.max(1,(room.deadline-room.startedAt)/1000))*100))):100;
+  const phase=room.discussion?.mode==='guided'?(stages[roundInfo?.stage]??'准备中'):(room.floor?'正在发言':'等待下一席');
+  const nodes=workers.map((w,i)=>{
+    const live=room.floor?.by===w.id;
+    const complete=w.status==='已离开'?'离开':live?'发言中':w.completed===w.round?'已提交':w.status==='就绪'?'思考中':'启动中';
+    return h('div',{key:w.id,className:'am-hud-seat','data-live':live},
+      h('i',{className:'am-hud-avatar','data-index':i%4},String(w.role||'席').slice(0,1)),
+      h('div',null,h('b',null,w.role||author(w.id)),h('span',null,complete+' · '+(w.posted??0)+' 条')));
+  });
+  return h('section',{className:'am-hud','aria-label':'会议实时态势'},
+    h('div',{className:'am-hud-grid'},
+      h('div',{className:'am-hud-kicker'},h('span',{className:'am-signal'}),pollError?'连接中断':'LIVE · AGENT MESH'),
+      h('strong',{className:'am-hud-phase'},phase),
+      h('div',{className:'am-hud-countdown','data-warn':warningActive},clock(left)),
+      h('div',{className:'am-hud-label'},ticking?'时间轴推进中 · '+(roundInfo?.round?('第 '+roundInfo.round+' 轮'):'等待席位'):'会议已结束'),
+      h('div',{className:'am-hud-ring','style':{background:'conic-gradient(var(--am-accent) '+pct+'%,color-mix(in srgb,var(--am-accent) 10%,transparent) 0)'}},
+        h('div',{className:'am-hud-ring-core'},h('b',null,room.posts.length),h('span',null,'条发言')))),
+    h('div',{className:'am-hud-seats'},...nodes),
+    h('div',{className:'am-hud-foot'},
+      h('span',null,'回应 '+room.metrics.replies),
+      h('span',null,'活跃席位 '+room.metrics.speakers+'/'+workers.length),
+      h('span',null,room.web?'联网已开':'联网关闭')));
+}
 function apply(ctx) {
   // The namespace only exists after $mount. Request explicit Cordis access
   // in a nested fiber instead of adding a startup-time circular injection.
@@ -679,6 +704,7 @@ function apply(ctx) {
       err && h('p',{role:'alert',className:'am-error'},err),
       !current && !pollError && h('div',{className:'am-body',role:'status'},paragraph('正在连接本机 DSH Host…','am-muted')),
       current && !room && h('div',{className:'am-body'},startForm()),
+      room && h(LiveHUD,{room,left,roundInfo,author,ticking,warningActive,pollError}),
       room && h('div',{className:'am-controls'},
         h('div',{className:'am-controls-title'},h('div',{className:'am-row'},
           chip((pollError?'离线':PHASE[room.status]??'状态未知')+(room.incomplete?' · 部分记录':''),Boolean(ticking && !pollError)),

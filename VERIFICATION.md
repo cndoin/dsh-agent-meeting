@@ -1,6 +1,10 @@
-# 0.5.0 验收记录
+# 0.6.0 验收记录
 
-Windows · DeepSeek Harness 0.3.0-rc.4。使用隔离的 DSH Web 配置、Chromium、本地脚本模型与测试搜索服务。测试期间没有向付费模型或线上搜索服务发送议题。
+本次在 DSH Desktop 0.3.0-rc.5 上复核。插件 engine 与 peerDependencies 已从 rc.4 升级到 rc.5，解决版本不兼容警告。侧栏新增实时态势 HUD、发光圆桌和主对话优先说明。原有 34 项回归测试继续通过。
+
+## 历史 0.5.0 验收记录
+
+Windows · DeepSeek Harness 0.3.0-rc.5。使用隔离的 DSH Web 配置、Chromium、本地脚本模型与测试搜索服务。测试期间没有向付费模型或线上搜索服务发送议题。
 
 | 核对项 | 观察 |
 | --- | --- |

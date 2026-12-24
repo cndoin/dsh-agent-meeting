@@ -1,13 +1,13 @@
 {
  "name":"dsh-agent-meeting",
- "version":"0.5.0",
- "description":"Parallel proposals, blind peer review and actionable, cited briefs for DeepSeek Harness Desktop",
+ "version":"0.6.0",
+ "description":"Timed multi-agent deliberation, live monitoring and actionable cited briefs for DeepSeek Harness Desktop",
  "type":"module",
  "main":"./src/host.js",
  "exports":{".":"./src/host.js","./worker":"./src/worker.js","./client":"./client.js","./package.json":"./package.json"},
  "files":["src","test","client.js","build.mjs","cordis.patch.yml","README.md"],
- "engines":{"dsh":"0.3.0-rc.4"},
- "peerDependencies":{"@deepseek-ai/dsh-tools":"0.3.0-rc.4","@deepseek-ai/dsh-llm":"0.3.0-rc.4","@deepseek-ai/dsh-typert-protocol":"0.3.0-rc.4"},
+ "engines":{"dsh":"0.3.0-rc.5"},
+ "peerDependencies":{"@deepseek-ai/dsh-tools":"0.3.0-rc.5","@deepseek-ai/dsh-llm":"0.3.0-rc.5","@deepseek-ai/dsh-typert-protocol":"0.3.0-rc.5"},
  "dsh":{"bundle":{"patch":"./cordis.patch.yml"},"client":{"platform":"web","inject":["@deepseek-ai/dsh-client-ui-sidebar-right","@deepseek-ai/dsh-client-ui-commands"]}},
  "scripts":{"build":"node build.mjs","test":"node --test test/*.test.mjs","prepack":"npm run build && npm test"},
  "license":"MIT"

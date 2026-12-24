@@ -49,7 +49,10 @@ const controlResult = (room) => {
     room.endedAt?'会议已结束':stages[room.discussion.stage]+' · '+room.discussion.submitted+'/'+room.discussion.expected+' 席完成',
     room.posts.length+' 条发言',left+' 秒剩余','/meeting result 查看成果',
   ].join(' · ');
-  return `会议状态：${room.status}；子 Agent ${room.workers.length} 名；实际发言 ${room.posts.length} 条；剩余 ${left} 秒。详情请打开 /meeting-panel。`;
+  const phase=room.discussion?.mode==='guided'?(stages[room.discussion.stage]??'阶段推进'):(room.floor?'当前有 Agent 发言':'等待下一席');
+  const latest=room.posts.slice(-3).map(p=>'#'+p.n+' '+(room.workers.find(w=>w.id===p.by)?.role??'Agent')+'：'+p.text.slice(0,90));
+  return ['会议状态：'+room.status+' · '+phase,'剩余 '+left+' 秒 · '+room.posts.length+' 条发言 · '+room.metrics.replies+' 次回应',
+    latest.length?'最新交锋：\n'+latest.join('\n'):'暂无已提交发言','侧栏仅用于观察；继续用 /meeting prompt、/meeting status 或 /meeting result 主持。'].join('\n');;
 };
 function parseLine(raw) {
   const input = raw.trim();
@@ -96,8 +99,8 @@ export async function apply(ctx) {
   ctx.effect(() => releasePreset, 'meeting preset');
   ctx.typert.register({ package: id, face: 'host', schemas: [], invocations: remoteDescriptors });
   ctx.effect(() => ctx.commands.register({
-    name: 'meeting', description: '主持 Agent 会议（不向主 Agent 提交模型发言）',
-    input: { hint: 'decide / brainstorm / review 议题 | result | start 人数 时长秒 提醒秒 议题 | status | transcript [页码] | prompt 补充议题 | continue | timer 剩余秒 提醒秒 | skip | finish | abort | retry-synthesis' },
+    name: 'meeting', description: '主对话主持 Agent 会议，侧栏只看实时态势',
+    input: { hint: 'brainstorm / decide / review 议题 | status | result | start 人数 时长秒 提醒秒 议题 | transcript [页码] | prompt 补充议题 | continue | timer 剩余秒 提醒秒 | skip | finish | abort | retry-synthesis' },
     recordInput: false,
     handler: ({ agent, rawInput, signal }) => {
       try {

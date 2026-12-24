@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · 日本語
 
-v0.5.0 · DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
+v0.6.0 · DeepSeek Harness Desktop 0.3.0-rc.5 · MIT
 
 </div>
 
@@ -21,7 +21,7 @@ DSH の右サイドバーで動く非公式プラグインです。画面と報�
 3. 最初は 3 席、5 分がおすすめです。メインの履歴は共有しないので、判断材料と制約を議題に含めてください。
 
 ```text
-https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.5.0/dist/dsh-agent-meeting-0.5.0.tgz
+https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.6.0/dist/dsh-agent-meeting-0.6.0.tgz
 ```
 
 CLI で導入する場合は DSH を閉じ、同梱 CLI で `dsh plugin --profile desktop add <URL>` を実行します。確認は `dsh plugin --profile desktop list`、削除は `dsh plugin --profile desktop remove dsh-agent-meeting` です。

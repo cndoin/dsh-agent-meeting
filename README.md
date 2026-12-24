@@ -6,7 +6,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [日本語](README.ja.md)
 
-v0.5.0 · DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
+v0.6.0 · DeepSeek Harness Desktop 0.3.0-rc.5 · MIT
 
 </div>
 
@@ -17,11 +17,11 @@ v0.5.0 · DeepSeek Harness Desktop 0.3.0-rc.4 · MIT
 This community plugin runs inside the native DSH right sidebar. Its panel and reports are in Simplified Chinese. No additional server or API key is required.
 
 1. In **Plugins → Add plugin**, paste the pinned archive below, install and enable it. When upgrading, export important meetings first. If the manager still shows the previous version, remove that version and add this archive. Fully quit and reopen DSH to refresh the loaded modules.
-2. In a main session enter `/meeting-panel`. Select a format, enter the topic, and click **开始会议**. Opening the panel alone makes no model requests.
+2. Use the main conversation as the primary workflow. `/meeting brainstorm <topic>`, `/meeting decide <topic>` and `/meeting review <topic>` start directly. The sidebar is a live monitor with optional controls.
 3. Start with three seats and five minutes. Include the audience, options, constraints, and evidence in the topic. Private main-chat history is excluded.
 
 ```text
-https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.5.0/dist/dsh-agent-meeting-0.5.0.tgz
+https://raw.githubusercontent.com/cndoin/dsh-agent-meeting/v0.6.0/dist/dsh-agent-meeting-0.6.0.tgz
 ```
 
 For the bundled CLI with DSH closed, run `dsh plugin --profile desktop add <archive-url>` followed by `dsh plugin --profile desktop list`. To uninstall, run `dsh plugin --profile desktop remove dsh-agent-meeting`.

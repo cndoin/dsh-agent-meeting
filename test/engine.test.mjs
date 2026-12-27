@@ -5,7 +5,7 @@ import { exportText, parseControl } from '../src/wire.js';
 const done = () => new Promise(r=>setImmediate(r));
 function harness(options = {}) {
   const root = { id:'root' }, root2 = { id:'root2' }, live = new Map([[root.id,root],[root2.id,root2]]);
-  const calls = [], interruptions = [], disposals = [], main = [];
+  const calls = [], interruptions = [], disposals = [], main = [], results = new Map();
   let now = Date.now();
   const engine = new MeetingEngine({
     runSynthesis(parent,prompt) {
@@ -25,7 +25,8 @@ function harness(options = {}) {
       live.set(w.id,child);
       // Exercise auth before startActivation returns its accepted handle.
       if (!signal.aborted) engine.request(child);
-      return {childId:w.id,result: new Promise(()=>{}),async dispose(){disposals.push(w.id);}};
+      const result = new Promise((resolve,reject)=>results.set(w.id,{resolve,reject}));
+      return {childId:w.id,result,async dispose(){disposals.push(w.id);}};
     },
     async send(sender, recipient, blocks) {
       calls.push({kind:'send',sender,recipient,blocks});
@@ -33,7 +34,7 @@ function harness(options = {}) {
     },
     interrupt(sender, target) { interruptions.push([sender.id,target]); },
   }, ()=>now);
-  return { root,root2,live,calls,interruptions,disposals,main,engine,setTime:value=>{now=value;} };
+  return { root,root2,live,calls,interruptions,disposals,main,results,engine,setTime:value=>{now=value;} };
 }
 const cfg = { action:'start',topic:'本地创新讨论',count:2,seconds:90,warning:15 };
 test('validates count, timer, action and explicit replace', () => {
@@ -165,6 +166,45 @@ test('worker post waits and abort releases the authenticated mailbox without ano
     assert.equal(calls.length,2,'only the native launch for each child');
   } finally {engine.dispose();}
 });
+
+test('native worker result termination releases only that worker mailbox', async () => {
+  const {root,live,engine,results,calls} = harness();
+  try {
+    engine.control(root,cfg); await done();
+    const room = engine.snapshot(root.id).room;
+    const a = live.get(room.floor.by);
+    const b = room.workers.find(w=>w.id!==a.id);
+    await engine.waitForCue(a,new AbortController().signal);
+    engine.speak(a,'合成第一条发言');
+    await done();
+
+    // No tool abort signal yet: the native activation result is the first
+    // evidence that this worker has stopped. Its parked mailbox must settle
+    // promptly, without aborting an otherwise running meeting.
+    let outcome = null;
+    const pending = engine.waitForCue(a,new AbortController().signal).then(
+      cue=>{outcome={cue};},
+      err=>{outcome={error:err.message};},
+    );
+    assert.equal(engine.snapshot(root.id).room.workers.find(w=>w.id===a.id).waiting,true);
+    results.get(a.id).resolve({stopReason:'fixture-disconnect'});
+    await done();
+    const after = engine.snapshot(root.id).room;
+    const exited = after.workers.find(w=>w.id===a.id);
+    assert.equal(exited.status,'已离开');
+    assert.equal(exited.waiting,false,'a terminated activation cannot deliver another cue');
+    assert.match(outcome?.error??'',/离开|取消/);
+    await pending;
+    assert.equal(after.status,'running','do not cancel the other worker or meeting');
+    assert.equal(after.floor.by,b.id);
+    const coworker=live.get(b.id);
+    assert.equal((await engine.waitForCue(coworker,new AbortController().signal)).kind,'floor');
+    engine.speak(coworker,'合成第二条发言');
+    assert.equal(engine.snapshot(root.id).room.posts.length,2);
+    assert.equal(calls.length,2,'no replacement or new model activation');
+  } finally {engine.dispose();}
+});
+
 test('timer expiry requests an agent summary for real posts, no placeholder for empty transcript', async () => {
   const {root,engine,setTime} = harness();
   try {
@@ -403,4 +443,63 @@ test('an older floor invitation stays readable and does not fabricate an edge if
   engine.speak(b,'拿到原文但选择陈述独立观点');
   assert.equal(room.posts.at(-1).replyTo,null);
  }finally{engine.dispose();}
+});
+
+test('an expired classic floor still transitions to a legitimate summary cue',async()=>{
+  const {root,live,engine,main,setTime}=harness();
+  try{
+    engine.control(root,cfg);await done();
+    const {room}=engine.snapshot(root.id);
+    const actor=live.get(room.floor.by);
+    engine.speak(actor,'已提交的依据');
+    setTime(room.deadline);
+    const cue=await engine.waitForCue(actor,new AbortController().signal);
+    assert.equal(cue.kind,'summary');
+    assert.equal(engine.snapshot(root.id).room.status,'summary');
+    engine.summarize(actor,'#1 的参会笔记');
+    await done();await done();
+    const final=engine.snapshot(root.id).room;
+    assert.equal(final.status,'ended');
+    assert.equal(final.posts.length,1);
+    assert.equal(final.notes.length,1);
+    assert.equal(final.synthesis.status,'done');
+    assert.equal(main.length,1);
+  }finally{engine.dispose();}
+});
+
+test('normal result after a submitted note also clears a parked mailbox without marking incomplete', async () => {
+  const {root,live,engine,results,main} = harness();
+  try {
+    engine.control(root,cfg); await done();
+    const room = engine.snapshot(root.id).room;
+    const a = live.get(room.floor.by);
+    const b = live.get(room.workers.find(w=>w.id!==a.id).id);
+    await engine.waitForCue(a,new AbortController().signal);
+    engine.speak(a,'合成第一条发言'); await done();
+    await engine.waitForCue(b,new AbortController().signal);
+    engine.speak(b,'合成第二条发言');
+    engine.control(root,{action:'finish'});
+    assert.equal((await engine.waitForCue(a,new AbortController().signal)).kind,'summary');
+    engine.summarize(a,'#1 合成第一份笔记');
+    let outcome=null;
+    const pending=engine.waitForCue(a,new AbortController().signal).then(
+      cue=>{outcome={cue};},err=>{outcome={error:err.message};},
+    );
+    assert.equal(engine.snapshot(root.id).room.workers.find(w=>w.id===a.id).waiting,true);
+    results.get(a.id).resolve({stopReason:'fixture-completed'});
+    await done();
+    const after=engine.snapshot(root.id).room;
+    assert.equal(after.status,'summary');
+    assert.equal(after.incomplete,false,'a worker that submitted its note has completed normally');
+    assert.equal(after.workers.find(w=>w.id===a.id).waiting,false);
+    assert.match(outcome?.error??'',/离开|取消/);
+    await pending;
+    assert.equal((await engine.waitForCue(b,new AbortController().signal)).kind,'summary');
+    engine.summarize(b,'#2 合成第二份笔记'); await done(); await done();
+    const final=engine.snapshot(root.id).room;
+    assert.equal(final.notes.length,2);
+    assert.equal(final.status,'ended');
+    assert.equal(final.incomplete,false);
+    assert.equal(main.length,1);
+  } finally {engine.dispose();}
 });

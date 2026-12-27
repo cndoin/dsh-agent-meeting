@@ -199,3 +199,36 @@ test('budget prioritizes late revisions over expanding earlier work',()=>{
   assert.ok(b.evidence.some(p=>p.id===6&&p.original));
   assert.ok(Buffer.byteLength(b.prompt)<=9000);
 });
+
+test('expired queued guided assignment is not delivered before the timer callback runs',async t=>{
+  const {engine,room,children,calls,speak,setNow}=await setup(t,2);
+  children.forEach(c=>speak(c));
+  setNow(room.discussion.nextAt);
+  advanceGuided(engine,room);
+  const worker=room.workers.find(w=>w.cues.some(c=>c.kind==='assignment'));
+  assert.ok(worker,'fixture must have a genuine queued assignment');
+  const child=children.find(c=>c.id===worker.id);
+  const posted=room.posts.length;
+  setNow(room.deadline); // deliberately no advanceGuided / timer callback
+  await assert.rejects(engine.waitForCue(child,new AbortController().signal),/取消/);
+  assert.equal(room.status,'ended');
+  assert.equal(room.posts.length,posted);
+  await tick();await tick();
+  assert.equal(calls.length,1,'only the normal post-meeting synthesis');
+});
+
+test('already cancelled wait cannot consume a live guided assignment',async t=>{
+  const {engine,room,children,calls,speak,setNow}=await setup(t,2);
+  children.forEach(c=>speak(c));
+  setNow(room.discussion.nextAt);
+  advanceGuided(engine,room);
+  const worker=room.workers.find(w=>w.cues.some(c=>c.kind==='assignment'));
+  assert.ok(worker);
+  const child=children.find(c=>c.id===worker.id);
+  const controller=new AbortController();
+  controller.abort();
+  await assert.rejects(engine.waitForCue(child,controller.signal),/取消/);
+  const cue=await engine.waitForCue(child,new AbortController().signal);
+  assert.equal(cue.kind,'assignment','still available for a subsequent valid wait');
+  assert.equal(calls.length,0);
+});

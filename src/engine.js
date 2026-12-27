@@ -91,7 +91,7 @@ export class MeetingEngine {
       const w = { id: randomUUID(), name: `meet-${roomId.slice(0, 8)}-${i + 1}`,
         seat:i,route:cfg.team[i]??routeOf(parent.model?.current?.()),usage:emptyUsage(),sources:new Set(),peers:new Map(),lastTurn:now,
         task:{stage:'proposal',round:1,target:null,cutoff:0},
-        role: guided?roleFor(cfg.format,i):ROLES[i], status: '启动中', activation: null, requests: 0, touches: 0, posted: 0, autoAssignments:0, opening:'pending', cues: [], waiter: null };
+        role: guided?roleFor(cfg.format,i):ROLES[i], status: '启动中', activation: null, requests: 0, touches: 0, posted: 0, autoAssignments:0, opening:'pending', cues: [], waiter: null, cancelWaiter: null };
       r.workers.push(w);
       this.members.set(w.id, { r, w });
     }
@@ -151,7 +151,12 @@ export class MeetingEngine {
     this.schedule(r);
   }
   workerLeft(r, w, reason) {
-    if (!ACTIVE.has(r.status) || (r.status === 'summary' && r.notes.some(n=>n.by===w.id))) return;
+    if (!ACTIVE.has(r.status)) return;
+    // The activation result can settle before the tool's own abort signal.
+    // A departed worker must not hold a mailbox until the whole room ends,
+    // even if a submitted note means its departure is otherwise normal.
+    w.cancelWaiter?.();
+    if (r.status === 'summary' && r.notes.some(n=>n.by===w.id)) return;
     w.status = '已离开';
     r.incomplete = true;
     r.queue = r.queue.filter(q => q.by !== w.id);
@@ -177,10 +182,20 @@ export class MeetingEngine {
   }
   waitForCue(agent, signal) {
     const { r, w } = this.membership(agent);
+    if (w.waiter) throw new Error('此 Agent 已有挂起的会议工具；不要并行调用会议工具');
+    const cancelled = () => signal.aborted || r.controller.signal.aborted;
+    if (cancelled()) return Promise.reject(new Error('会议等待已取消'));
+    // The absolute deadline is authoritative even if the timer callback is
+    // delayed. Classic rooms may still have a legitimate summary cue.
+    if ((r.status === 'starting' || r.status === 'running') && this.clock() >= r.deadline) {
+      this.finish(r,'会议倒计时结束');
+      if (cancelled()) return Promise.reject(new Error('会议等待已取消'));
+    }
     const next = () => {
       for (let i=0; i<w.cues.length; i++){
         const cue=w.cues[i];
-        if(cue.kind==='assignment'&&(cue.round!==w.task.round||w.completed===cue.round)){
+        if(cue.kind==='assignment'&&(r.status!=='running'||this.clock()>=r.deadline||
+            cue.round!==w.task.round||w.completed===cue.round)){
           w.cues.splice(i--,1);
           continue;
         }
@@ -198,16 +213,18 @@ export class MeetingEngine {
       }
       return null;
     };
-    if (w.waiter) throw new Error('此 Agent 已有挂起的会议工具；不要并行调用会议工具');
     const immediate = next();
     if (immediate) return Promise.resolve(immediate);
     return new Promise((resolve, reject) => {
       const finish = () => {
         w.waiter = null;
+        w.cancelWaiter = null;
         signal.removeEventListener('abort', onAbort);
         r.controller.signal.removeEventListener('abort', onAbort);
       };
-      const onAbort = () => { finish(); reject(new Error('会议等待已取消')); };
+      const cancel = reason => { finish(); reject(new Error(reason)); };
+      const onAbort = () => cancel('会议等待已取消');
+      w.cancelWaiter = () => cancel('子会话已离开，会议等待已取消');
       w.waiter = () => {
         const cue = next();
         if (cue) { finish(); resolve(cue); }

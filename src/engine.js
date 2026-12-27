@@ -177,10 +177,20 @@ export class MeetingEngine {
   }
   waitForCue(agent, signal) {
     const { r, w } = this.membership(agent);
+    if (w.waiter) throw new Error('此 Agent 已有挂起的会议工具；不要并行调用会议工具');
+    const cancelled = () => signal.aborted || r.controller.signal.aborted;
+    if (cancelled()) return Promise.reject(new Error('会议等待已取消'));
+    // The absolute deadline is authoritative even if the timer callback is
+    // delayed. Classic rooms may still have a legitimate summary cue.
+    if ((r.status === 'starting' || r.status === 'running') && this.clock() >= r.deadline) {
+      this.finish(r,'会议倒计时结束');
+      if (cancelled()) return Promise.reject(new Error('会议等待已取消'));
+    }
     const next = () => {
       for (let i=0; i<w.cues.length; i++){
         const cue=w.cues[i];
-        if(cue.kind==='assignment'&&(cue.round!==w.task.round||w.completed===cue.round)){
+        if(cue.kind==='assignment'&&(r.status!=='running'||this.clock()>=r.deadline||
+            cue.round!==w.task.round||w.completed===cue.round)){
           w.cues.splice(i--,1);
           continue;
         }
@@ -198,7 +208,6 @@ export class MeetingEngine {
       }
       return null;
     };
-    if (w.waiter) throw new Error('此 Agent 已有挂起的会议工具；不要并行调用会议工具');
     const immediate = next();
     if (immediate) return Promise.resolve(immediate);
     return new Promise((resolve, reject) => {

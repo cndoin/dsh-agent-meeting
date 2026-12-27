@@ -404,3 +404,25 @@ test('an older floor invitation stays readable and does not fabricate an edge if
   assert.equal(room.posts.at(-1).replyTo,null);
  }finally{engine.dispose();}
 });
+
+test('an expired classic floor still transitions to a legitimate summary cue',async()=>{
+  const {root,live,engine,main,setTime}=harness();
+  try{
+    engine.control(root,cfg);await done();
+    const {room}=engine.snapshot(root.id);
+    const actor=live.get(room.floor.by);
+    engine.speak(actor,'已提交的依据');
+    setTime(room.deadline);
+    const cue=await engine.waitForCue(actor,new AbortController().signal);
+    assert.equal(cue.kind,'summary');
+    assert.equal(engine.snapshot(root.id).room.status,'summary');
+    engine.summarize(actor,'#1 的参会笔记');
+    await done();await done();
+    const final=engine.snapshot(root.id).room;
+    assert.equal(final.status,'ended');
+    assert.equal(final.posts.length,1);
+    assert.equal(final.notes.length,1);
+    assert.equal(final.synthesis.status,'done');
+    assert.equal(main.length,1);
+  }finally{engine.dispose();}
+});
